@@ -1,0 +1,24 @@
+# Copy to ~/.config/context-render/config.toml. Every key is optional.
+
+# Folders whose sub-folders are your projects.
+roots = ["~/Projects"]
+
+# Folder names (or glob patterns) to leave out.
+ignore = []
+
+# Sidebar width in columns (24 to 120).
+width = 42
+
+# Editor for the `e` key. Defaults to $VISUAL, then $EDITOR.
+# editor = "code"
+
+# Set to true to disable the rotating 3D project model.
+# no_3d = false
+
+# Optional per-project 3D model overrides: a path to a .obj / .stl file, or a
+# built-in name: voxel, audio, modelling, study, coding, files,
+# circuit, agents, router, globe, server, book, prism, airplane, card, terminal,
+# gear, droplet, polyhedron.
+# [models]
+# my-game-server = "voxel"
+# my-hardware = "/path/to/case.stl"
