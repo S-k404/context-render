@@ -179,8 +179,7 @@ See [config.example.toml](config.example.toml).
   been confirmed there yet. tmux is tested with real shells.
 - **Auto-open** works live in tmux and in Ghostty 1.4.0. It is untried in cmux.
 - **Pictures** were checked by eye in Antigravity IDE's terminal component and in
-  Ghostty 1.4.0. Ghostty also takes them through shared memory, but how that looks
-  has not been checked by eye yet. cmux is untried.
+  Ghostty 1.4.0, there also through shared memory. cmux is untried.
 - cmux reports no tty or folder for a surface, so both come from the device
   noted at pairing. Its resize units are learned by trial.
 - A shell builtin that reads single keys (`read -k`, `vared`, a `[y/n]` prompt
