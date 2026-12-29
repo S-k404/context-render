@@ -6,6 +6,7 @@ import (
 	"image"
 	"math"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,7 +14,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 
+	"context-render/internal/config"
 	"context-render/internal/live"
 	"context-render/internal/project"
 	"context-render/internal/render"
@@ -25,8 +28,8 @@ import (
 const (
 	filesEvery = 2 * time.Second
 	liveEvery  = 3 * time.Second
-	powerEvery = 30 * time.Second
-	slowly     = 4 // times as long between looks on battery or out of sight
+	powerEvery = 5 * time.Second // also notices the lock screen
+	slowly     = 3               // times as long between looks on battery
 
 	fastFPS   = 24
 	slowFrame = time.Second / 10 // on battery
@@ -52,6 +55,8 @@ type show struct {
 	support tea.ImageSupportMsg
 	frame   image.Image
 	number  int // of the frame, so that the terminal gets each one once
+	share   share
+	shared  bool // the terminal holds a picture of this project
 
 	paused bool // by the user
 	force  bool // spin even when the battery is low
@@ -69,6 +74,7 @@ type (
 	frameMsg  struct {
 		path string
 		im   *image.NRGBA
+		seq  string // shows a picture in shared memory, instead of im
 		took time.Duration
 	}
 	filesTick struct{ round int }
@@ -115,15 +121,24 @@ func (m *Model) enter() tea.Cmd {
 	}
 	p := m.projects[i]
 	m.show.stage = stage.New(StageOptions(p, m.modelOverride(p.Name)))
-	m.show.path, m.show.frame = p.Path, nil
+	m.show.path, m.show.frame, m.show.shared = p.Path, nil, false
 	m.tellStage()
 	return m.readFiles()
+}
+
+// ModelFiles lists where a model of a project can be: the user's own, then one
+// that comes with the project.
+func ModelFiles(name, dir string) []string {
+	return []string{
+		filepath.Join(filepath.Dir(config.Path()), "models", filepath.Base(name)+".model"),
+		filepath.Join(dir, ".ctx.model"),
+	}
 }
 
 // StageOptions describes a project to the stage.
 func StageOptions(p project.Project, override string) stage.Options {
 	return stage.Options{
-		Name: p.Name, Path: p.Path, Override: override,
+		Name: p.Name, Path: p.Path, Override: override, Models: ModelFiles(p.Name, p.Path),
 		Accent: scene3d.Accent(scene3d.Hint{Name: p.Name}),
 		Fallback: func() scene3d.Scene {
 			d := project.Load(p.Path)
@@ -140,8 +155,19 @@ func (m *Model) tellStage() bool {
 	return m.show.stage.SetLive(a.agents, len(a.servers) > 0)
 }
 
-// wake starts everything again that rests while the tab is out of sight.
-func (m *Model) wake() tea.Cmd { return tea.Batch(m.readFiles(), m.look(), m.nextFrame(0)) }
+// away reports whether nobody can see the sidebar. Then it only checks whether
+// that is still so.
+func (s *show) away() bool { return s.hidden || s.power.Locked }
+
+// wake starts everything again that rests while the sidebar is out of sight.
+func (m *Model) wake() tea.Cmd {
+	cmds := []tea.Cmd{m.readFiles(), m.look(), m.nextFrame(0), m.loadPage(), m.loadGit()}
+	if m.stale && !m.scanBusy {
+		m.stale, m.scanBusy = false, true
+		cmds = append(cmds, m.scan())
+	}
+	return tea.Batch(cmds...)
+}
 
 func (m *Model) readFiles() tea.Cmd {
 	st, path := m.show.stage, m.show.path
@@ -194,9 +220,9 @@ func (m *Model) checkPower() tea.Cmd {
 	return func() tea.Msg { return powerMsg(live.CheckPower(context.Background())) }
 }
 
-// pace stretches a pause while the computer runs on battery or nobody looks.
+// pace stretches a pause while the computer runs on battery.
 func (m *Model) pace(d time.Duration) time.Duration {
-	if m.show.power.Battery || m.show.hidden {
+	if m.show.power.Battery {
 		return d * slowly
 	}
 	return d
@@ -205,7 +231,7 @@ func (m *Model) pace(d time.Duration) time.Duration {
 // onStage reports whether the picture is on screen at all.
 func (m *Model) onStage() bool {
 	rows := m.visualRows()
-	return rows > 0 && !m.show.hidden && m.show.stage != nil && m.show.path == m.selected &&
+	return rows > 0 && !m.show.away() && m.show.stage != nil && m.show.path == m.selected &&
 		m.show.support.Protocol != tea.ImageProtocolAuto && m.pageTop < rows+4
 }
 
@@ -233,19 +259,29 @@ func (m *Model) takeFrame() tea.Cmd {
 		p.W, p.H, p.Plain = cols*sup.CellWidth, rows*sup.CellHeight, false
 	}
 	// More pixels than this are not worth their time, or their power.
-	most := 900_000.0
+	most := 250_000.0
 	if m.show.power.Battery {
-		most = 170_000
+		most = 150_000
 	}
 	if k := math.Sqrt(float64(p.W*p.H) / most); k > 1 {
 		p.W, p.H = int(float64(p.W)/k), int(float64(p.H)/k)
 	}
-	st, path := m.show.stage, m.show.path
-	m.show.frameBusy = true
+	st, path, sh, shared := m.show.stage, m.show.path, &m.show.share, m.show.share.ok
+	cols, rows := m.pageWidth(), m.visualRows()
+	m.show.frameBusy = true // so only one picture at a time uses sh
 	return func() tea.Msg {
 		at := time.Now()
-		im := st.Take(p, at)
-		return frameMsg{path, im, time.Since(at)}
+		if shared {
+			if im, mem, seq := sh.picture(p.W, p.H, cols, rows); im != nil {
+				defer mem.Close()
+				p.Into = im
+				if st.Take(p, at) == nil {
+					seq = ""
+				}
+				return frameMsg{path: path, seq: seq, took: time.Since(at)}
+			}
+		}
+		return frameMsg{path: path, im: st.Take(p, at), took: time.Since(at)}
 	}
 }
 
@@ -254,7 +290,13 @@ func (m *Model) updateShow(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.ImageSupportMsg:
 		s.support = msg
+		if msg.Protocol == tea.ImageProtocolKitty {
+			return tea.Batch(s.share.ask(), m.nextFrame(0))
+		}
 		return m.nextFrame(0)
+	case uv.KittyGraphicsEvent:
+		s.share.heard(msg.Options.ID, string(msg.Payload))
+		return nil
 
 	case frameTick:
 		s.waiting = false
@@ -264,22 +306,28 @@ func (m *Model) updateShow(msg tea.Msg) tea.Cmd {
 		return m.takeFrame()
 	case frameMsg:
 		s.frameBusy = false
-		if msg.path == s.path && msg.im != nil {
-			s.frame = msg.im
-			s.number++
+		var show tea.Cmd
+		if msg.path == s.path {
+			switch {
+			case msg.seq != "":
+				show, s.shared, s.frame = tea.Raw(msg.seq), true, nil
+			case msg.im != nil:
+				s.frame, s.shared = msg.im, false
+				s.number++
+			}
 		}
 		if s.stage == nil || msg.path != s.path {
 			return m.nextFrame(0)
 		}
 		switch {
-		case msg.im == nil:
+		case msg.im == nil && msg.seq == "":
 			return nil // filesMsg brings the first one
 		case !s.spins():
 			// On a low battery only a change of shape is drawn to its end.
 			if now := time.Now(); s.stage.Moving(now) || !s.saving() && s.stage.Restless(now) {
-				return m.nextFrame(calmFrame)
+				return tea.Batch(show, m.nextFrame(calmFrame))
 			}
-			return nil
+			return show
 		}
 		pause := time.Second / fastFPS
 		if m.cfg.FPS > 0 {
@@ -292,10 +340,10 @@ func (m *Model) updateShow(msg tea.Msg) tea.Cmd {
 		if s.power.Battery {
 			pause = max(pause, slowFrame)
 		}
-		return m.nextFrame(max(pause-msg.took, time.Millisecond))
+		return tea.Batch(show, m.nextFrame(max(pause-msg.took, time.Millisecond)))
 
 	case filesTick:
-		if msg.round != s.filesRound {
+		if msg.round != s.filesRound || s.away() {
 			return nil
 		}
 		return m.readFiles()
@@ -312,7 +360,7 @@ func (m *Model) updateShow(msg tea.Msg) tea.Cmd {
 		return tea.Batch(cmds...)
 
 	case liveTick:
-		if msg.round != s.liveRound {
+		if msg.round != s.liveRound || s.away() {
 			return nil
 		}
 		return m.look()
@@ -329,11 +377,14 @@ func (m *Model) updateShow(msg tea.Msg) tea.Cmd {
 	case powerTick:
 		return m.checkPower()
 	case powerMsg:
-		was := s.saving()
+		was, wasAway := s.saving(), s.away()
 		s.power = live.Power(msg)
 		cmds := []tea.Cmd{every(powerEvery, powerTick{})}
 		if !s.power.Battery || s.power.Percent > SaverPercent {
 			s.force = false // ask again the next time it runs low
+		}
+		if wasAway && !s.away() {
+			cmds = append(cmds, m.wake())
 		}
 		if now := s.saving(); now != was {
 			if now && !s.paused {
@@ -458,7 +509,7 @@ func (m *Model) liveLines(dir string) []string {
 				names = append(names, sanitize.Line(s.Name))
 			}
 		}
-		out = append(out, render.Good.Render("▬ running ")+strings.Join(append(ports, names...), " "))
+		out = append(out, render.Good.Render("● running ")+strings.Join(append(ports, names...), " "))
 	}
 	if in, ok := m.show.caption(dir); ok && in.Changed != "" {
 		out = append(out, render.Dirty.Render("✎ ")+sanitize.Line(path.Base(in.Changed))+" "+render.Dim.Render(render.Ago(in.ChangedAt, time.Now())))

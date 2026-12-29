@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"context-render/internal/shared"
 	"context-render/internal/shell"
 )
 
@@ -33,19 +35,22 @@ const (
 end run`
 
 	scriptPane = `on run argv
-	set f to character id 31
 	tell application "Ghostty"
 		set t to terminal id (item 1 of argv)
-		set out to (tty of t) & f & (working directory of t) & f
-		try
-			repeat with w in windows
-				if (id of terminals of selected tab of w) contains (item 1 of argv) then return out & "1"
-			end repeat
-			return out & "0"
-		on error
-			return out & "1"
-		end try
+		return (tty of t) & (character id 31) & (working directory of t)
 	end tell
+end run`
+
+	// The terminals that are in view, one tab per window.
+	scriptShown = `on run argv
+	set text item delimiters to linefeed
+	set out to ""
+	tell application "Ghostty"
+		repeat with w in windows
+			set out to out & ((tty of terminals of selected tab of w) as text) & linefeed
+		end repeat
+	end tell
+	return out
 end run`
 
 	scriptOpen = `on run argv
@@ -166,6 +171,7 @@ type ghostty struct {
 	selfTTY string
 	self    string // sidebar terminal id, looked up once
 	sidebar func(context.Context, string) bool
+	cwd     func(tty string) string // of a terminal's shell
 }
 
 type gterm struct{ window, tab, id, tty string }
@@ -235,11 +241,26 @@ func (g *ghostty) Pane(ctx context.Context) (Pane, error) {
 	if err != nil {
 		return Pane{}, err
 	}
-	f := strings.Split(out, "\x1f")
-	if len(f) < 2 {
+	tty, cwd, ok := strings.Cut(out, "\x1f")
+	if !ok {
 		return Pane{}, errNotPaired
 	}
-	return Pane{TTY: f[0], Cwd: f[1], Hidden: len(f) > 2 && f[2] == "0"}, nil
+	return Pane{TTY: tty, Cwd: cwd}, nil
+}
+
+// Glance is a cheap Pane for a terminal whose device is known. Ghostty answers
+// scripts slowly, so all sidebars share one question about what is in view, and
+// the folder comes from the shell itself.
+func (g *ghostty) Glance(ctx context.Context, tty string) (Pane, error) {
+	out, err := shared.Get("ghostty-shown", 1900*time.Millisecond, func() (string, error) { return g.script(ctx, scriptShown) })
+	if err != nil {
+		return Pane{}, err
+	}
+	cwd := g.cwd(tty)
+	if cwd == "" {
+		return g.Pane(ctx) // gone, or not the user's own process
+	}
+	return Pane{TTY: tty, Cwd: cwd, Hidden: !slices.Contains(strings.Fields(out), tty)}, nil
 }
 
 func (g *ghostty) Type(ctx context.Context, line string) error {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"context-render/internal/shell"
+	"context-render/internal/system"
 )
 
 type cmux struct {
@@ -209,7 +210,7 @@ func New(c Config) (Adapter, error) {
 	case Tmux:
 		return &tmux{run: c.Run, pair: c.Pair, sidebar: RunsSidebar}, nil
 	case Ghostty:
-		return &ghostty{run: c.Run, pair: c.Pair, selfTTY: c.SelfTTY, sidebar: RunsSidebar}, nil
+		return &ghostty{run: c.Run, pair: c.Pair, selfTTY: c.SelfTTY, sidebar: RunsSidebar, cwd: system.ShellCwd}, nil
 	case Cmux:
 		return &cmux{run: c.Run, bin: CmuxCLI(), workspace: c.Workspace, pair: c.Pair, pairTTY: c.PairTTY,
 			self: c.Self, stateDir: os.TempDir(), sidebar: RunsSidebar, cwd: shell.Cwd}, nil

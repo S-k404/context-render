@@ -1,0 +1,56 @@
+name A living model beside your terminal
+sway 60
+tilt .36
+color case #20242f gloss=.6
+color glass #10131b gloss=.8
+color bar #3a4256 gloss=.5
+color line #56607a
+color cyan #22c3e6 glow=.35 gloss=.8
+color gold #f0b429 gloss=.9
+color red #ff5f57 glow=.25
+color yellow #febc2e glow=.25
+color green #28c840 glow=.25
+color pine #2fae66 gloss=.4
+color clay #e07a52 gloss=.5
+color blue #4a8af6 gloss=.6
+color white #eef2f8 gloss=.4
+# The terminal window.
+group watch=internal/host,cmd
+  box 0 .02 0 3.2 2.18 .16 case bevel=.07
+  box 0 0 0 1.2 .06 .9 bar bevel=.02
+  box 0 1.98 .085 3.04 .16 .03 bar bevel=.01
+  ball -1.38 2.06 .11 .04 red
+  ball -1.25 2.06 .11 .04 yellow
+  ball -1.12 2.06 .11 .04 green
+box .56 .2 .085 1.94 1.72 .03 glass bevel=.01
+# Lines of work in the pane on the right.
+group watch=docs,README.md
+  box .05 1.7 .1 .7 .06 .02 clay
+  box .3 1.55 .1 1.2 .06 .02 line
+  box .15 1.42 .1 .9 .06 .02 line
+  box .42 1.29 .1 1.44 .06 .02 line
+  box .05 1.1 .1 .7 .06 .02 pine
+  box .35 .97 .1 1.3 .06 .02 line
+  box .2 .84 .1 1.0 .06 .02 line
+  box .0 .62 .1 .6 .06 .02 blue
+  box .3 .49 .1 1.2 .06 .02 line
+box -.27 .3 .1 .06 .1 .02 white
+box -.15 .3 .1 .09 .1 .02 clay show=busy
+# The sidebar on the left, and what it is for: a model that stands out of it.
+group watch=internal/ui,internal/render
+  box -.99 .2 .085 1.04 1.72 .03 #161b28 bevel=.01
+  box -1.2 .42 .1 .5 .05 .02 line
+  box -1.12 .32 .1 .66 .05 .02 line
+group watch=internal/scene3d,internal/stage,internal/sculpt at=-.99,.62,.62
+  cyl 0 0 0 .56 .06 bar bevel=.02 sides=48
+  ring 0 .03 0 .56 .02 cyan sides=48
+  group spin=.12
+    box -.2 .06 -.12 .22 .5 .22 blue bevel=.03
+    box .1 .06 -.2 .22 .78 .22 clay bevel=.03
+    box .22 .06 .14 .2 .34 .2 gold bevel=.03
+    box -.12 .06 .2 .2 .24 .2 pine bevel=.03
+    cyl .1 .84 -.2 .12 .16 gold to=0
+# The lights of the agents.
+group watch=internal/live,internal/system spin=.2 at=-.99,1.55,.62
+  ball .5 0 0 .05 #ff8a5c glow=.9
+  ball -.5 .04 0 .05 #4a8af6 glow=.9

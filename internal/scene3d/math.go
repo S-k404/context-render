@@ -93,6 +93,7 @@ type Texture struct {
 	W, H  int
 	Pix   []uint8 // RGBA, not premultiplied
 	Gloss []uint8 // shininess per pixel; nil means none
+	Solid bool    // has no holes
 }
 
 // Mesh is a collection of triangles.

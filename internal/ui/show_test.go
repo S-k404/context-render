@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -124,17 +123,35 @@ func TestSaverStopsSpinning(t *testing.T) {
 
 func TestHiddenTabRests(t *testing.T) {
 	m, _ := onStage(t, tea.ImageProtocolKitty)
-	m.show.waiting = false
+	m.show.waiting, m.show.filesBusy, m.show.liveBusy, m.scanBusy, m.pageBusy, m.gitBusy = false, false, false, false, false, false
 	m.Update(cwdMsg{path: m.selected, hidden: true})
 	if m.nextFrame(0) != nil {
 		t.Error("draws in a hidden tab")
 	}
-	if m.pace(time.Second) == time.Second {
-		t.Error("looks as often as before in a hidden tab")
+	for _, tick := range []tea.Msg{filesTick{m.show.filesRound}, liveTick{m.show.liveRound}} {
+		if _, cmd := m.Update(tick); cmd != nil {
+			t.Errorf("%T still works in a hidden tab", tick)
+		}
+	}
+	m.Update(rescanTick{})
+	if m.scanBusy || !m.stale {
+		t.Error("asks git about every project in a hidden tab")
 	}
 	m.Update(cwdMsg{path: m.selected})
 	if !m.show.waiting && !m.show.frameBusy {
 		t.Error("does not draw again when back in sight")
+	}
+	if !m.show.filesBusy || !m.show.liveBusy || !m.scanBusy || m.stale {
+		t.Error("does not look at everything again when back in sight")
+	}
+	m.show.waiting, m.show.frameBusy = false, false
+	m.Update(powerMsg{Percent: 100, Locked: true})
+	if m.nextFrame(0) != nil {
+		t.Error("draws behind the lock screen")
+	}
+	m.Update(powerMsg{Percent: 100})
+	if !m.show.waiting {
+		t.Error("does not draw again after unlocking")
 	}
 }
 
@@ -157,7 +174,7 @@ func TestLiveMarks(t *testing.T) {
 		t.Errorf("marks of beta = %q", got)
 	}
 	got := ansi.Strip(strings.Join(m.liveLines(alpha), "\n"))
-	if want := "◆ Claude busy ×2\n◆ Antigravity running\n◇ Claude idle\n▬ running :5173 db-1"; got != want {
+	if want := "◆ Claude busy ×2\n◆ Antigravity running\n◇ Claude idle\n● running :5173 db-1"; got != want {
 		t.Errorf("lines =\n%s", got)
 	}
 	for _, l := range strings.Split(m.Screen(), "\n") {

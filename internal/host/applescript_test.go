@@ -13,7 +13,7 @@ func TestScriptsCompile(t *testing.T) {
 		t.Skip("Ghostty not installed")
 	}
 	for name, src := range map[string]string{
-		"list": scriptList, "list_detailed": scriptListDetailed, "pane": scriptPane, "open": scriptOpen,
+		"list": scriptList, "list_detailed": scriptListDetailed, "pane": scriptPane, "shown": scriptShown, "open": scriptOpen,
 		"auto_open": scriptAutoOpen,
 		"focus":     scriptFocus, "type": scriptType, "newtab": scriptNewTab, "window": scriptWindow, "resize": scriptResize, "close": scriptClose,
 	} {

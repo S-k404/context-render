@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"context-render/internal/config"
+	"context-render/internal/live"
 	"context-render/internal/project"
 	"context-render/internal/render"
 	"context-render/internal/sanitize"
@@ -44,6 +47,8 @@ func renderCmd(args []string, out io.Writer, cfg config.Config) error {
 		file   = fs.String("png", "", "write one picture to this PNG file and exit")
 		width  = fs.Int("width", 1200, "width in pixels (for --png)")
 		height = fs.Int("height", 800, "height in pixels (for --png)")
+		turn   = fs.Float64("turn", 34, "how far the model is turned, in degrees (for one picture)")
+		while  = fs.String("while", "", "draw it as if this goes on: serving, busy, waiting or idle, with commas between (for one picture)")
 	)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -63,8 +68,14 @@ func renderCmd(args []string, out io.Writer, cfg config.Config) error {
 		return fmt.Errorf("%s is not a folder", dir)
 	}
 	p := project.Project{Name: filepath.Base(dir), Path: dir}
-	if *model == "" {
-		*model = cfg.Models[p.Name]
+	options := func(view string) stage.Options {
+		opt := ui.StageOptions(p, view)
+		if view != "" {
+			opt.Models = nil // asked for something else than the project's own model
+		} else {
+			opt.Override = cfg.Models[p.Name]
+		}
+		return opt
 	}
 	if *model != "" && *model != stage.City {
 		_, known := scene3d.Builtin(strings.ToLower(*model), scene3d.RGB{})
@@ -74,8 +85,20 @@ func renderCmd(args []string, out io.Writer, cfg config.Config) error {
 	}
 
 	if *frame || *file != "" {
-		st := stage.New(ui.StageOptions(p, *model))
+		st := stage.New(options(*model))
 		st.Refresh(context.Background())
+		st.Turn(*turn * math.Pi / 180)
+		var agents []live.Agent
+		for i, w := range strings.Split(*while, ",") {
+			switch w {
+			case "busy", "waiting", "idle":
+				agents = append(agents, live.Agent{Tool: "claude", Status: w, PID: i + 1})
+			case "", "serving":
+			default:
+				return fmt.Errorf("--while %s: it can be serving, busy, waiting or idle", w)
+			}
+		}
+		st.SetLive(agents, slices.Contains(strings.Split(*while, ","), "serving"))
 		pic := stage.Picture{W: *cols, H: *rows * 2, Plain: true}
 		if *file != "" {
 			pic = stage.Picture{W: *width, H: *height}
@@ -85,6 +108,9 @@ func renderCmd(args []string, out io.Writer, cfg config.Config) error {
 		}
 		im := st.Take(pic, time.Now().Add(time.Second)) // after the city has risen
 		in, _ := st.Info()
+		if in.Problem != "" {
+			return errors.New(sanitize.Line(in.Problem))
+		}
 		if *file != "" {
 			f, err := os.Create(*file)
 			if err != nil {
@@ -103,8 +129,8 @@ func renderCmd(args []string, out io.Writer, cfg config.Config) error {
 		return nil
 	}
 
-	m := &preview{p: p, views: []string{*model}, width: 44, height: 18, spin: true}
-	m.stage = stage.New(ui.StageOptions(p, *model))
+	m := &preview{p: p, options: options, views: []string{*model}, width: 44, height: 18, spin: true}
+	m.stage = stage.New(options(*model))
 	for _, v := range []string{"", stage.City} {
 		if v != *model {
 			m.views = append(m.views, v)
@@ -123,6 +149,7 @@ func renderCmd(args []string, out io.Writer, cfg config.Config) error {
 
 // preview shows one project's model as large as the terminal allows.
 type preview struct {
+	options       func(view string) stage.Options
 	p             project.Project
 	stage         *stage.Stage
 	views         []string // overrides: "" is what ctx chooses itself
@@ -199,7 +226,7 @@ func (m *preview) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if step > 0 {
 			m.at = (m.at + step) % len(m.views)
-			m.stage = stage.New(ui.StageOptions(m.p, m.views[m.at]))
+			m.stage = stage.New(m.options(m.views[m.at]))
 			return m, m.refresh(0)
 		}
 	}

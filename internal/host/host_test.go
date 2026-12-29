@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"context-render/internal/shared"
 	"context-render/internal/shell"
 )
 
@@ -401,11 +402,22 @@ func TestNoFocusSignalsInsteadOfFocusing(t *testing.T) {
 }
 
 func TestHiddenTab(t *testing.T) {
-	for out, want := range map[string]bool{tty + "\x1f/r/a\x1f0": true, tty + "\x1f/r/a\x1f1": false, tty + "\x1f/r/a": false} {
+	old := shared.Dir
+	defer func() { shared.Dir = old }()
+	for out, want := range map[string]bool{"/dev/ttys090\n\n": true, "/dev/ttys090\n" + tty + "\n\n": false} {
+		dir := t.TempDir() // forgets the last answer
+		shared.Dir = func() string { return dir }
 		f := &fake{reply: func(call) (string, error) { return out, nil }}
-		dir, hidden, err := session(t, Ghostty, f, idle).Look(context.Background())
-		if dir != "/r/a" || hidden != want || err != nil {
-			t.Errorf("Ghostty %q: %q hidden %v err %v", out, dir, hidden, err)
+		s := session(t, Ghostty, f, idle)
+		s.Adapter.(*ghostty).cwd = func(string) string { return "/r/a" }
+		for range 3 {
+			dir, hidden, err := s.Look(context.Background())
+			if dir != "/r/a" || hidden != want || err != nil {
+				t.Errorf("Ghostty %q: %q hidden %v err %v", out, dir, hidden, err)
+			}
+		}
+		if len(f.calls) != 1 {
+			t.Errorf("Ghostty was asked %d times", len(f.calls))
 		}
 	}
 	for flag, want := range map[string]bool{"0": true, "1": false} {

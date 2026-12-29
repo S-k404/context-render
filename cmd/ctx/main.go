@@ -9,8 +9,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -37,6 +40,7 @@ Usage:
   ctx window [dir]           open it in a window of its own (needs Ghostty)
   ctx list                   print the projects
   ctx render [dir]           show a project's 3D model large
+  ctx model [dir]            how to make a model for a project, and where it goes
   ctx hooks [install|uninstall|status]
                              auto-open the sidebar for Claude Code, agy, Codex,
                              OpenCode & agentctl
@@ -72,7 +76,7 @@ func run(args []string, out io.Writer) error {
 	case "-v", "--version", "version":
 		fmt.Fprintln(out, "ctx "+version)
 		return nil
-	case "", "view", "window", "list", "render", "trigger", "hook", "hooks":
+	case "", "view", "window", "list", "render", "model", "trigger", "hook", "hooks":
 	default:
 		return fmt.Errorf("unknown command %q (see ctx --help)", cmd)
 	}
@@ -100,6 +104,8 @@ func run(args []string, out io.Writer) error {
 		return view(args, cfg, cfgErr)
 	case "window":
 		return window(args)
+	case "model":
+		return modelCmd(args, out)
 	case "render":
 		return renderCmd(args, out, cfg)
 	case "trigger":
@@ -285,6 +291,9 @@ func cellGuess() float64 {
 }
 
 func view(args []string, cfg config.Config, cfgErr error) error {
+	// A sidebar is open all day. With every core, Go spends more on looking for
+	// work than on the work.
+	runtime.GOMAXPROCS(min(runtime.GOMAXPROCS(0), 2))
 	fs := flag.NewFlagSet("ctx view", flag.ContinueOnError)
 	var (
 		hostName = fs.String("host", "", "terminal host of the pair: tmux, cmux or ghostty (set by ctx)")
@@ -347,7 +356,17 @@ func view(args []string, cfg config.Config, cfgErr error) error {
 		}
 	}
 
-	_, err := tea.NewProgram(ui.New(opts), graphics(cfg)).Run()
+	m := ui.New(opts)
+	defer m.Close()
+	// The terminal went away: nothing is left to draw on.
+	hangup := make(chan os.Signal, 1)
+	signal.Notify(hangup, syscall.SIGHUP)
+	go func() {
+		<-hangup
+		m.Close()
+		os.Exit(1)
+	}()
+	_, err := tea.NewProgram(m, graphics(cfg)).Run()
 	if errors.Is(err, tea.ErrInterrupted) {
 		err = nil
 	}

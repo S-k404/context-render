@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"context-render/internal/live"
 	"context-render/internal/scene3d"
+	"context-render/internal/sculpt"
 )
 
 const (
@@ -34,7 +36,8 @@ const City = "city"
 // Options describe a project to show.
 type Options struct {
 	Name, Path string
-	Override   string // "city", a built-in model or a 3D file; "" chooses
+	Override   string   // "city", a built-in model or a 3D file; "" chooses
+	Models     []string // model files made for this project; the first that exists is shown
 	// Fallback is the model for a project without files.
 	Fallback func() scene3d.Scene
 	Accent   scene3d.RGB
@@ -42,6 +45,7 @@ type Options struct {
 
 // Info says in words what is on stage.
 type Info struct {
+	Problem     string // what is wrong with the project's model file
 	Icon, Label string
 	Changed     string    // file saved last, if that was just now
 	ChangedAt   time.Time // when
@@ -67,6 +71,9 @@ type Stage struct {
 	mesh    *scene3d.Mesh // part or board
 	scene   *scene3d.Scene
 	city    *scene3d.City
+	model   *sculpt.Model
+	modelAt source
+	problem string         // with the project's model file
 	bounds  scene3d.Bounds // where the picture is heading
 	view    scene3d.Bounds // what is in the picture now
 	info    Info
@@ -74,9 +81,11 @@ type Stage struct {
 	fresh   bool // no picture of this model was taken yet
 	tilt    float64
 	agents  []live.Agent
-	angles  map[int]float64
+	angles  map[int]float64 // of the agents' lights
+	ring    float64
 	serving bool
 	angle   float64
+	held    bool // turned by hand: do not sway
 	last    time.Time
 }
 
@@ -127,6 +136,9 @@ func (s *Stage) Refresh(ctx context.Context) bool {
 	now := time.Now()
 	info := newest(files, now)
 
+	if changed, ok := s.showModel(files, info, now); ok {
+		return changed
+	}
 	want, shapes := s.choose(files)
 	if want == City {
 		return s.showCity(files, info, now)
@@ -232,7 +244,7 @@ func newest(files []scene3d.File, now time.Time) Info {
 // put starts a new model. s.mu is held.
 func (s *Stage) put(info Info, tilt float64, b scene3d.Bounds) {
 	s.info, s.tilt, s.bounds = info, tilt, b
-	s.mesh, s.scene, s.city, s.src = nil, nil, nil, source{}
+	s.mesh, s.scene, s.city, s.src, s.model = nil, nil, nil, source{}, nil
 	s.ready, s.fresh = true, true
 }
 
@@ -248,6 +260,56 @@ func (s *Stage) showCity(files []scene3d.File, info Info, now time.Time) bool {
 	changed = changed || s.fresh || info != s.info
 	s.info, s.bounds = info, s.city.Bounds()
 	return changed
+}
+
+// showModel shows the model file that was made for this project, if there is
+// one. One that cannot be read is told about, not hidden.
+func (s *Stage) showModel(files []scene3d.File, info Info, now time.Time) (changed, ok bool) {
+	for _, name := range s.opt.Models {
+		st, err := os.Lstat(name)
+		if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+			continue
+		}
+		src := source{name, st.ModTime(), st.Size()}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.modelAt != src {
+			s.modelAt = src
+			text, err := os.ReadFile(name)
+			var m *sculpt.Model
+			if err == nil {
+				m, err = sculpt.New(string(text), s.opt.Path)
+			}
+			if err != nil {
+				s.problem = filepath.Base(name) + ": " + err.Error()
+			} else {
+				s.problem = ""
+				m.Files(files, now)
+				s.put(info, m.Tilt(), m.Bounds())
+				s.model = m
+				changed = true
+			}
+		}
+		if s.model == nil {
+			return false, false
+		}
+		changed = s.model.Files(files, now) || changed
+		info.Label = s.model.Name()
+		if info.Label == "" {
+			info.Label = describe(files)
+		}
+		changed = changed || info != s.info
+		s.info, s.bounds = info, s.model.Bounds()
+		return changed, true
+	}
+	return false, false
+}
+
+func (s *Stage) state() sculpt.Live {
+	is := func(status string) bool {
+		return slices.ContainsFunc(s.agents, func(a live.Agent) bool { return a.Status == status })
+	}
+	return sculpt.Live{Serving: s.serving, Busy: is("busy"), Waiting: is("waiting"), Agent: len(s.agents) > 0}
 }
 
 func (s *Stage) showScene(info Info) bool {
@@ -317,7 +379,16 @@ func (s *Stage) SetLive(agents []live.Agent, serving bool) bool {
 func (s *Stage) Info() (Info, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.info, s.ready
+	in := s.info
+	in.Problem = s.problem
+	return in, s.ready
+}
+
+// Turn sets how far the model is turned, in radians.
+func (s *Stage) Turn(angle float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.angle, s.held = angle, true
 }
 
 // Restless reports whether the picture changes even when the model does not
@@ -325,7 +396,7 @@ func (s *Stage) Info() (Info, bool) {
 func (s *Stage) Restless(now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fresh || s.city != nil && (s.city.Moving(now) || s.city.Glowing(now)) {
+	if s.fresh || s.city != nil && (s.city.Moving(now) || s.city.Glowing(now)) || s.model != nil && s.model.Glowing(now, s.state()) {
 		return true
 	}
 	return slices.ContainsFunc(s.agents, func(a live.Agent) bool { return a.Status == "busy" || a.Status == "waiting" })
@@ -335,7 +406,7 @@ func (s *Stage) Restless(now time.Time) bool {
 func (s *Stage) Moving(now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.fresh || s.city != nil && s.city.Moving(now)
+	return s.fresh || s.city != nil && s.city.Moving(now) || s.model != nil && s.model.Changing(s.state())
 }
 
 // Colors of the agents, by tool.
@@ -353,6 +424,8 @@ type Picture struct {
 	Spin bool
 	// Plain leaves out see-through parts, for terminals that cannot blend.
 	Plain bool
+	// Into is an empty picture of that size to draw on, or nil for a new one.
+	Into *image.NRGBA
 }
 
 // Take draws the project as it is now. It returns nil before the first Refresh.
@@ -375,13 +448,22 @@ func (s *Stage) Take(p Picture, now time.Time) *image.NRGBA {
 	for _, r := range b.Reach {
 		radius = max(radius, r)
 	}
+	turn := s.angle
+	if s.model != nil && s.model.Sway() > 0 && !s.held {
+		turn = s.model.Sway() * math.Sin(s.angle)
+	}
 	shot := scene3d.Shot{
-		W: p.W, H: p.H, Samples: 2, RotY: s.angle, Tilt: s.tilt + 0.05*math.Sin(s.angle), Ground: !p.Plain,
+		W: p.W, H: p.H, Samples: 2, RotY: turn, Tilt: s.tilt + 0.05*math.Sin(s.angle), Ground: !p.Plain, Into: p.Into,
 	}
 	if p.W < 200 {
 		shot.Samples = 3
 	}
 	switch {
+	case s.model != nil:
+		shot.Meshes = append(shot.Meshes, s.model.Meshes(now, s.state())...)
+		if s.model.Stand() {
+			shot.Meshes = append(shot.Meshes, table(&b, radius, s.serving, now))
+		}
 	case s.city != nil:
 		shot.Meshes = append(shot.Meshes, s.city.Mesh(now, s.serving))
 	case s.scene != nil:
@@ -438,18 +520,24 @@ func (s *Stage) lights(b *scene3d.Bounds, radius, dt float64, now time.Time) []s
 	const ball = 0.036
 	secs := float64(now.UnixMilli()%600_000) / 1000
 	ring, height := radius*0.72, b.High+0.1
+	shown := s.agents[:min(len(s.agents), maxLights)]
+	if slices.ContainsFunc(shown, func(a live.Agent) bool { return a.Status == "busy" }) {
+		s.ring = math.Mod(s.ring+dt*0.7, 2*math.Pi)
+	}
 	var out []scene3d.Light
 	seen := map[int]bool{}
-	for i, a := range s.agents[:min(len(s.agents), maxLights)] {
+	for i, a := range shown {
+		want := s.ring + 2*math.Pi*float64(i)/float64(len(shown))
 		at, ok := s.angles[a.PID]
 		if !ok {
-			at = float64(i) * 2.399963 // spread evenly, whatever their number
+			at = want
 		}
+		// Glide to the new place when others come or go.
+		at += math.Remainder(want-at, 2*math.Pi) * (1 - math.Exp(-3*dt))
 		l := scene3d.Light{Color: Colors[a.Tool], Power: 0.55, Radius: ball}
 		y := height
 		switch a.Status {
 		case "busy":
-			at += dt * 1.3
 			l.Power = 0.9 + 0.1*math.Sin(secs*6+at)
 			y += 0.025 * math.Sin(secs*2.4+float64(i))
 		case "idle":

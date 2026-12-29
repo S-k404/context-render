@@ -165,7 +165,14 @@ func (s *Session) Folder(ctx context.Context) (string, error) {
 
 // Look returns Folder and whether the pair's tab is known to be out of sight.
 func (s *Session) Look(ctx context.Context) (dir string, hidden bool, err error) {
-	p, err := s.Pane(ctx)
+	var p Pane
+	if g, ok := s.Adapter.(interface {
+		Glance(context.Context, string) (Pane, error)
+	}); ok {
+		p, err = g.Glance(ctx, s.TTY)
+	} else {
+		p, err = s.Pane(ctx)
+	}
 	if err != nil {
 		return "", false, err
 	}

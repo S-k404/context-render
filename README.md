@@ -66,24 +66,32 @@ folder and types nothing. A path with control characters is never typed.
 
 ## 3D models
 
-The model is made from the project:
+The model is made for the project, and drawn live:
 
+- **Its own scene:** a small text file that says what the project is about, such as
+  a game server with a world growing out of it. Parts belong to folders: they glow
+  when a file in there is saved, and can move or appear while something runs.
 - **Parts:** with `.stl`, `.obj`, `.glb` or `.3mf` files, the one changed last.
 - **Boards:** with a `.kicad_pcb` file, the real board: outline, holes, copper,
   mask and silkscreen, with plain boxes for the parts. KiCad is not needed.
 - **A city** for everything else. Folders are platforms, files are blocks, height
   is size and colour is language.
 
-A project counts as hardware when it has a part or board for every 12 source
-files. An empty folder gets a ready-made model, picked by its name. To choose
-yourself, set `city`, a built-in name or a 3D file under `[models]` in the config.
+**To give a project its own scene,** tell the agent that works in it: "run `ctx
+model` and make a model for this project". That prints a [guide](internal/sculpt/guide.md)
+and where the file goes: `~/.config/context-render/models/<project>.model`, or
+`.ctx.model` in the project to share it. This project has [one](.ctx.model).
+
+Without a scene, a project counts as hardware when it has a part or board for every
+12 source files. An empty folder gets a ready-made model, picked by its name. You
+can also set `city`, a built-in name or a 3D file under `[models]` in the config.
 `no_3d = true` turns the models off.
 
 It changes with what happens in the project:
 
 | You see | It means |
 |---|---|
-| A block grows and glows | Its file was just saved |
+| A part or block glows | A file in it was just saved |
 | A light circles above the model | An agent works; its colour is the tool |
 | A light rests, or blinks | The agent is idle, or waits for you |
 | The base shines green | A server or container runs from the project |
@@ -98,8 +106,10 @@ blocks. If yours shows nothing or garbage, set `graphics = "blocks"`.
 
 **Power.** The model is drawn 24 times a second when plugged in and 10 times on
 battery, with fewer pixels. At 30% battery it stops spinning, and `p` starts it
-again. A tab that is out of sight draws nothing (Ghostty and tmux). Plugged in,
-a large city costs about one processor core; a lower `fps` costs less.
+again. A tab that is out of sight, or behind the lock screen, does nothing but check
+whether that is still so (Ghostty and tmux). On an M5 Max a scene costs about 40% of
+one processor core plugged in and 13% on battery, measured in a test terminal; a
+lower `fps` costs less. Ghostty and kitty get the pictures through shared memory.
 
 ## Beside other tools
 
@@ -142,7 +152,7 @@ See [config.example.toml](config.example.toml).
 | `no_3d` | `false` | Turn the 3D models off |
 | `graphics` | `auto` | `kitty`, `iterm2`, `sixel` or `blocks` to choose yourself |
 | `fps` | `24` | Pictures a second when plugged in, 1 to 60 |
-| `[models]` | | Project name = `city`, a built-in model or a 3D file |
+| `[models]` | | Project name = `city`, a built-in model or a 3D file, for projects without a scene |
 
 ## Safety
 
@@ -153,7 +163,7 @@ See [config.example.toml](config.example.toml).
   that links outside its project is not read.
 - Control codes are removed from everything read from files or git.
 - Only the names of run scripts are shown, not their contents.
-- To see what runs, `ctx` reads names and folders of processes (`ps`, `lsof`),
+- To see what runs, `ctx` asks the system for names, folders and ports of processes,
   `docker ps`, and folder and status from `~/.claude/sessions`. It never reads
   prompts, chats, keys or a program's arguments.
 - No network ports are opened.
@@ -165,12 +175,10 @@ See [config.example.toml](config.example.toml).
 - **cmux has not been tried live**, only against a recording fake. In Ghostty
   1.4.0, opening and resizing the sidebar work; `enter`, `t` and `q` have not
   been confirmed there yet. tmux is tested with real shells.
-- **Auto-open has not been tried live** in Ghostty or cmux, only in tmux. Its
-  check for the tab in use was run against real Ghostty tabs without opening
-  anything.
-- **Pictures** were checked by eye in Antigravity IDE's terminal component. In
-  Ghostty 1.4.0 it picks the right format, but the result has not been looked at
-  yet. cmux is untried.
+- **Auto-open** works live in tmux and in Ghostty 1.4.0. It is untried in cmux.
+- **Pictures** were checked by eye in Antigravity IDE's terminal component and in
+  Ghostty 1.4.0. Ghostty also takes them through shared memory, but how that looks
+  has not been checked by eye yet. cmux is untried.
 - cmux reports no tty or folder for a surface, so both come from the device
   noted at pairing. Its resize units are learned by trial.
 - A shell builtin that reads single keys (`read -k`, `vared`, a `[y/n]` prompt

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +16,8 @@ import (
 	"time"
 
 	"context-render/internal/config"
+	"context-render/internal/shared"
+	"context-render/internal/system"
 )
 
 // Agent is one coding agent that runs in a terminal.
@@ -41,11 +45,6 @@ type State struct {
 // Tools names the agents that are recognised, by the name of their process.
 var tools = map[string]string{"claude": "claude", "agy": "agy", "antigravity": "agy", "codex": "codex", "opencode": "opencode", "gemini": "gemini"}
 
-type proc struct {
-	pid, ppid int
-	tty, name string
-}
-
 func command(ctx context.Context, name string, args ...string) string {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -53,73 +52,6 @@ func command(ctx context.Context, name string, args ...string) string {
 	cmd.WaitDelay = time.Second
 	out, _ := cmd.Output() // lsof fails when any one process is gone, and still answers
 	return string(out)
-}
-
-func processes(ctx context.Context) map[int]proc {
-	// Only names: command lines can hold secrets.
-	return parseProcs(command(ctx, "ps", "-axo", "pid=,ppid=,tty=,ucomm="))
-}
-
-func parseProcs(out string) map[int]proc {
-	procs := map[int]proc{}
-	for l := range strings.Lines(out) {
-		f := strings.Fields(l)
-		if len(f) < 4 {
-			continue
-		}
-		pid, e1 := strconv.Atoi(f[0])
-		ppid, e2 := strconv.Atoi(f[1])
-		if e1 == nil && e2 == nil {
-			procs[pid] = proc{pid, ppid, f[2], strings.Join(f[3:], " ")}
-		}
-	}
-	return procs
-}
-
-// folders asks for the working folders of processes.
-func folders(ctx context.Context, pids []int) map[int]string {
-	if len(pids) == 0 {
-		return nil
-	}
-	ids := make([]string, len(pids))
-	for i, p := range pids {
-		ids[i] = strconv.Itoa(p)
-	}
-	return parseFolders(command(ctx, "lsof", "-a", "-d", "cwd", "-p", strings.Join(ids, ","), "-Fpn"))
-}
-
-func parseFolders(out string) map[int]string {
-	dirs := map[int]string{}
-	pid := 0
-	for l := range strings.Lines(out) {
-		l = strings.TrimSuffix(l, "\n")
-		switch {
-		case strings.HasPrefix(l, "p"):
-			pid, _ = strconv.Atoi(l[1:])
-		case strings.HasPrefix(l, "n/"):
-			dirs[pid] = l[1:]
-		}
-	}
-	return dirs
-}
-
-func parseListeners(out string) map[int][]int {
-	ports := map[int][]int{}
-	pid := 0
-	for l := range strings.Lines(out) {
-		l = strings.TrimSuffix(l, "\n")
-		switch {
-		case strings.HasPrefix(l, "p"):
-			pid, _ = strconv.Atoi(l[1:])
-		case strings.HasPrefix(l, "n"):
-			if i := strings.LastIndexByte(l, ':'); i >= 0 {
-				if n, err := strconv.Atoi(l[i+1:]); err == nil && !slices.Contains(ports[pid], n) {
-					ports[pid] = append(ports[pid], n)
-				}
-			}
-		}
-	}
-	return ports
 }
 
 // claudeSession is the part of Claude Code's session files that is used. The
@@ -150,45 +82,53 @@ func claudeSessions(home string) map[int]claudeSession {
 
 // Scan looks at the running processes once.
 func Scan(ctx context.Context) State {
-	procs := processes(ctx)
-	sessions := claudeSessions(config.HomeDir())
-	ports := parseListeners(command(ctx, "lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"))
-	return combine(procs, sessions, ports, func(pids []int) map[int]string { return folders(ctx, pids) }, containers(ctx))
+	procs, err := system.Processes()
+	if err != nil {
+		return State{Servers: containers(ctx)}
+	}
+	me := uint32(os.Getuid())
+	ports := map[int][]int{}
+	for pid, p := range procs {
+		if p.UID != me {
+			continue
+		}
+		if ps := system.Listening(pid); len(ps) > 0 {
+			ports[pid] = ps
+		}
+	}
+	return combine(procs, claudeSessions(config.HomeDir()), ports, system.Cwd, containers(ctx))
 }
 
-func combine(procs map[int]proc, sessions map[int]claudeSession, ports map[int][]int, dirs func([]int) map[int]string, extra []Server) State {
-	var ask []int
+// status keeps the three that the sidebar shows. Claude Code has more words
+// for being at work, such as "shell" while a command runs.
+func status(s string) string {
+	switch s {
+	case "", "idle", "waiting":
+		return s
+	}
+	return "busy"
+}
+
+func combine(procs map[int]system.Proc, sessions map[int]claudeSession, ports map[int][]int, cwd func(pid int) string, extra []Server) State {
 	agents := map[int]Agent{}
 	for pid, p := range procs {
-		tool, ok := tools[strings.ToLower(p.name)]
+		tool, ok := tools[strings.ToLower(p.Name)]
 		if !ok {
 			continue
 		}
 		if s, known := sessions[pid]; tool == "claude" && known {
-			agents[pid] = Agent{Tool: tool, Status: s.Status, PID: pid, Cwd: s.Cwd}
+			agents[pid] = Agent{Tool: tool, Status: status(s.Status), PID: pid, Cwd: s.Cwd}
 			continue
 		}
 		// Background services of these tools have no terminal.
-		if !strings.HasPrefix(p.tty, "?") && p.tty != "-" {
-			agents[pid] = Agent{Tool: tool, PID: pid}
-			ask = append(ask, pid)
+		if p.TTY != system.NoTTY {
+			agents[pid] = Agent{Tool: tool, PID: pid, Cwd: cwd(pid)}
 		}
 	}
-	for pid := range ports {
-		if p, ok := procs[pid]; ok && tools[strings.ToLower(p.name)] == "" {
-			ask = append(ask, pid)
-		}
-	}
-	slices.Sort(ask)
-	cwd := dirs(ask)
-
 	var st State
 	for pid, a := range agents {
-		if a.Cwd == "" {
-			a.Cwd = cwd[pid]
-		}
 		// A tool that starts itself again counts once.
-		if up, ok := agents[procs[pid].ppid]; ok && up.Tool == a.Tool {
+		if up, ok := agents[procs[pid].PPID]; ok && up.Tool == a.Tool {
 			continue
 		}
 		if a.Cwd != "" {
@@ -196,10 +136,14 @@ func combine(procs map[int]proc, sessions map[int]claudeSession, ports map[int][
 		}
 	}
 	slices.SortFunc(st.Agents, func(a, b Agent) int { return a.PID - b.PID })
-	for _, pid := range ask {
-		if ps := ports[pid]; len(ps) > 0 && cwd[pid] != "" && cwd[pid] != "/" && agents[pid].Tool == "" {
-			slices.Sort(ps)
-			st.Servers = append(st.Servers, Server{Name: procs[pid].name, Ports: ps, Cwd: cwd[pid]})
+	for _, pid := range slices.Sorted(maps.Keys(ports)) {
+		p, ok := procs[pid]
+		if !ok || tools[strings.ToLower(p.Name)] != "" {
+			continue
+		}
+		if dir := cwd(pid); dir != "" && dir != "/" {
+			slices.Sort(ports[pid])
+			st.Servers = append(st.Servers, Server{Name: p.Name, Ports: ports[pid], Cwd: dir})
 		}
 	}
 	st.Servers = append(st.Servers, extra...)
@@ -249,15 +193,28 @@ func parseContainers(out string) []Server {
 type Power struct {
 	Battery bool // running from the battery
 	Percent int  // 100 when unknown
+	Locked  bool // nobody can see the screen
 }
 
-// CheckPower asks macOS about the battery. Other systems count as plugged in.
+// CheckPower asks macOS about the battery and the lock screen, once for all
+// sidebars.
 func CheckPower(ctx context.Context) Power {
-	return parsePower(command(ctx, "pmset", "-g", "batt"))
+	out, _ := shared.Get("power", 4*time.Second, func() (string, error) {
+		s := command(ctx, "pmset", "-g", "batt")
+		if locked.MatchString(command(ctx, "ioreg", "-n", "Root", "-d1", "-a")) {
+			s += "\n" + lockedWord
+		}
+		return s, nil
+	})
+	return parsePower(out)
 }
+
+const lockedWord = "screen locked"
+
+var locked = regexp.MustCompile(`<key>CGSSessionScreenIsLocked</key>\s*<true/>`)
 
 func parsePower(out string) Power {
-	p := Power{Battery: strings.Contains(out, "'Battery Power'"), Percent: 100}
+	p := Power{Battery: strings.Contains(out, "'Battery Power'"), Percent: 100, Locked: strings.Contains(out, lockedWord)}
 	if i := strings.IndexByte(out, '%'); i > 0 {
 		j := i
 		for j > 0 && out[j-1] >= '0' && out[j-1] <= '9' {

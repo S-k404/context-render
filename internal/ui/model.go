@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 
 	"context-render/internal/config"
 	"context-render/internal/gitinfo"
@@ -23,7 +24,7 @@ const (
 	followEvery  = 2 * time.Second
 	lostEvery    = 10 * time.Second
 	refreshEvery = 4 * time.Second
-	rescanEvery  = 20 * time.Second
+	rescanEvery  = 45 * time.Second // asks git about every project
 	fitEvery     = 300 * time.Millisecond
 	signalEvery  = 350 * time.Millisecond
 	statusFor    = 5 * time.Second
@@ -70,6 +71,7 @@ type Model struct {
 	shellAt          string
 	atKnown          bool
 	rejoin           bool // go to the shell's project even if it did not move
+	stale            bool // the project list was not read while nobody could see it
 	filter           string
 	width, height    int
 	listTop, pageTop int
@@ -321,7 +323,12 @@ func (m *Model) pageLines() []string {
 	if i < 0 || indexOf(m.visible(), m.selected) < 0 {
 		return nil
 	}
-	return render.Lines(m.page(m.projects[i]), m.pageWidth(), time.Now())
+	page := m.page(m.projects[i])
+	lines := render.Lines(page, m.pageWidth(), time.Now())
+	if m.show.shared && m.show.path == m.selected && page.Visual > 0 {
+		copy(lines[render.VisualRow(page, m.pageWidth()):], m.show.share.rows(m.pageWidth(), page.Visual))
+	}
+	return lines
 }
 
 func (m *Model) page(p project.Project) render.Page {
@@ -333,7 +340,10 @@ func (m *Model) page(p project.Project) render.Page {
 	if out.Visual = m.visualRows(); out.Visual > 0 {
 		out.VisualCaption = " " // keeps its line while the model loads
 		if in, ok := m.show.caption(p.Path); ok {
-			out.VisualCaption = strings.TrimSpace(in.Icon + " " + in.Label)
+			out.VisualCaption = in.Label
+			if in.Problem != "" {
+				out.VisualCaption = in.Problem
+			}
 		}
 	}
 	return out
@@ -393,7 +403,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(append(cmds, m.enter(), m.nextFrame(0))...)
 
-	case tea.ImageSupportMsg, frameTick, frameMsg, filesTick, filesMsg, liveTick, liveMsg, powerTick, powerMsg:
+	case tea.ImageSupportMsg, uv.KittyGraphicsEvent, frameTick, frameMsg, filesTick, filesMsg, liveTick, liveMsg, powerTick, powerMsg:
 		return m, m.updateShow(msg)
 
 	case signalTick:
@@ -455,12 +465,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case rescanTick:
 		cmds := []tea.Cmd{every(rescanEvery, rescanTick{})}
+		if m.show.away() {
+			m.stale = true
+			return m, tea.Batch(cmds...)
+		}
 		if !m.scanBusy {
 			m.scanBusy = true
 			cmds = append(cmds, m.scan())
 		}
 		return m, tea.Batch(cmds...)
 	case refreshTick:
+		if m.show.away() {
+			return m, every(refreshEvery, refreshTick{}) // wake reads everything again
+		}
 		return m, tea.Batch(every(refreshEvery, refreshTick{}), m.loadPage(), m.loadGit())
 
 	case pageMsg:
@@ -487,12 +504,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.session == nil || m.pollBusy {
 			return m, nil
 		}
+		if m.show.power.Locked {
+			return m, every(followEvery, followTick{})
+		}
 		m.pollBusy = true
 		return m, m.poll()
 	case cwdMsg:
 		m.pollBusy = false
 		m.lost = msg.err != nil
-		wasHidden := m.show.hidden
+		wasAway := m.show.away()
 		m.show.hidden = msg.hidden
 		wait := followEvery
 		if m.lost {
@@ -507,7 +527,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.rejoin = false
 		}
-		if wasHidden && !msg.hidden {
+		if wasAway && !m.show.away() {
 			cmd = tea.Batch(cmd, m.wake())
 		}
 		return m, tea.Batch(cmd, every(wait, followTick{}))
@@ -558,12 +578,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// Close lets go of the memory that pictures were shared through. It is safe to
+// call at any time.
+func (m *Model) Close() { m.show.share.free() }
+
+// quit closes the sidebar and takes its picture out of the terminal.
+func (m *Model) quit() tea.Cmd {
+	if seq := m.show.share.end(); seq != "" {
+		return tea.Sequence(tea.Raw(seq), tea.Quit)
+	}
+	return tea.Quit
+}
+
 func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	_, rows := m.layout()
 	switch key {
 	case "ctrl+c":
-		return m, tea.Quit
+		return m, m.quit()
 	case "up":
 		return m, m.step(-1)
 	case "down":
@@ -595,7 +627,7 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key {
 	case "q":
-		return m, tea.Quit
+		return m, m.quit()
 	case "j":
 		return m, m.step(1)
 	case "k":

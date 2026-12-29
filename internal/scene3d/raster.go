@@ -4,6 +4,7 @@ import (
 	"image"
 	"math"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,7 +13,7 @@ import (
 
 const (
 	camDist = 4.2 // from the eye to the middle of the model
-	workers = 4   // more cores save little time and cost a lot of power
+	workers = 2   // more would save little time and cost a lot of power
 )
 
 // Shot is one picture to take.
@@ -26,6 +27,7 @@ type Shot struct {
 	Bounds *Bounds
 	// Ground draws the model's soft shadow on the floor under it.
 	Ground bool
+	Into   *image.NRGBA // an empty picture of that size to draw on, or nil for a new one
 }
 
 // ptri is a triangle in camera space and on screen.
@@ -35,6 +37,8 @@ type ptri struct {
 	n          Vec3
 	inv        float64 // 1 / screen area
 	flip       bool    // seen from behind
+	sun        float32 // how squarely the key light hits a flat face
+	fill, sky  col     // the other lights on it
 	src        *Tri
 }
 
@@ -51,6 +55,7 @@ type renderer struct {
 	id         []int32   // index into tris, or -1
 	shadow     []float32
 	shadowRes  int
+	textured   bool
 	lu, lv     Vec3 // axes of the shadow picture
 	reach      float64
 	lights     []Light // in camera space
@@ -205,7 +210,10 @@ func sized[T any](b []T, n int) []T {
 
 // Take draws the shot. The background is transparent.
 func (s Shot) Take() *image.NRGBA {
-	out := image.NewNRGBA(image.Rect(0, 0, max(s.W, 0), max(s.H, 0)))
+	out := s.Into
+	if out == nil || out.Rect != image.Rect(0, 0, s.W, s.H) {
+		out = image.NewNRGBA(image.Rect(0, 0, max(s.W, 0), max(s.H, 0)))
+	}
 	if s.W < 2 || s.H < 2 {
 		return out
 	}
@@ -249,8 +257,10 @@ func (r *renderer) setup() {
 		r.lamps = append(r.lamps, lamp{x, y, iz, l.Radius * r.scale * iz, far})
 	}
 	total := 0
+	r.textured = false
 	for _, m := range r.Meshes {
 		total += len(m.Tris)
+		r.textured = r.textured || slices.ContainsFunc(m.Tris, func(t Tri) bool { return t.Tex != nil && !t.Tex.T.Solid })
 	}
 	r.tris = sized(r.tris, total)
 	base := 0
@@ -277,6 +287,7 @@ func (r *renderer) setup() {
 				if math.Abs(area) > 1e-9 {
 					t.inv = 1 / area
 				}
+				t.sun, t.fill, t.sky = daylight(t.n)
 				r.tris[base+i] = t
 			}
 		})
@@ -327,15 +338,16 @@ func fill(n, w, h int, depth []float32, id []int32, get func(i int) (x, y, z [3]
 				// Weights and depth change by a fixed step from pixel to pixel.
 				dax, dbx := -(y[2]-y[1])*inv, -(y[0]-y[2])*inv
 				dz := dax*(z[0]-z[2]) + dbx*(z[1]-z[2])
+				ia, ib, ic := 1/dax, 1/dbx, 1/(-dax-dbx) // infinite ones are not used
 				fx := float64(minX) + 0.5
 				for py := minY; py <= maxY; py++ {
 					fy := float64(py) + 0.5
 					wa := ((x[1]-fx)*(y[2]-fy) - (y[1]-fy)*(x[2]-fx)) * inv
 					wb := ((x[2]-fx)*(y[0]-fy) - (y[2]-fy)*(x[0]-fx)) * inv
 					lo, hi := 0.0, float64(maxX-minX)
-					lo, hi = narrow(lo, hi, wa, dax)
-					lo, hi = narrow(lo, hi, wb, dbx)
-					lo, hi = narrow(lo, hi, 1-wa-wb, -dax-dbx)
+					lo, hi = narrow(lo, hi, wa, dax, ia)
+					lo, hi = narrow(lo, hi, wb, dbx, ib)
+					lo, hi = narrow(lo, hi, 1-wa-wb, -dax-dbx, ic)
 					if lo > hi {
 						continue
 					}
@@ -363,14 +375,14 @@ func fill(n, w, h int, depth []float32, id []int32, get func(i int) (x, y, z [3]
 }
 
 // narrow cuts the steps lo to hi to those where a weight that starts at w
-// and changes by d is not negative.
-func narrow(lo, hi, w, d float64) (float64, float64) {
+// and changes by d is not negative. inv is 1/d.
+func narrow(lo, hi, w, d, inv float64) (float64, float64) {
 	const slack = 1e-9
 	switch {
 	case d > 0:
-		lo = max(lo, (-slack-w)/d)
+		lo = max(lo, (-slack-w)*inv)
 	case d < 0:
-		hi = min(hi, (-slack-w)/d)
+		hi = min(hi, (-slack-w)*inv)
 	case w < -slack:
 		return 1, 0
 	}
@@ -403,6 +415,17 @@ func (r *renderer) draw() {
 	for i := range r.id {
 		r.id[i] = -1
 	}
+	hole := func(i int, wa, wb, wc float64) bool {
+		t := &r.tris[i]
+		if t.src.Tex == nil || t.src.Tex.T.Solid {
+			return false
+		}
+		u, v := t.uv(t.correct(wa, wb, wc))
+		return t.src.Tex.T.Pix[t.src.Tex.T.at(u, v)*4+3] < 128
+	}
+	if !r.textured {
+		hole = nil
+	}
 	fill(len(r.tris), r.w, r.h, r.depth, r.id,
 		func(i int) (x, y, z [3]float64, ok bool) {
 			t := &r.tris[i]
@@ -410,15 +433,7 @@ func (r *renderer) draw() {
 				return x, y, z, false
 			}
 			return t.sx, t.sy, t.iz, true
-		},
-		func(i int, wa, wb, wc float64) bool {
-			t := &r.tris[i]
-			if t.src.Tex == nil {
-				return false
-			}
-			u, v := t.uv(t.correct(wa, wb, wc))
-			return t.src.Tex.T.Pix[t.src.Tex.T.at(u, v)*4+3] < 128
-		})
+		}, hole)
 }
 
 // castShadow draws the model as the key light sees it.
@@ -426,10 +441,21 @@ func (r *renderer) castShadow() {
 	r.lu = Vec3{0, 0, 1}.Cross(keyLight).Norm()
 	r.lv = keyLight.Cross(r.lu)
 	r.reach = math.Hypot(r.radius, max(math.Abs(r.Bounds.Low), math.Abs(r.Bounds.High))) * 1.05
-	r.shadowRes = min(max((r.w+r.h)/2, 192), 1024)
+	r.shadowRes = min(max((r.w+r.h)/3, 192), 800)
 	r.shadow = sized(r.shadow, r.shadowRes*r.shadowRes)
 	for i := range r.shadow {
 		r.shadow[i] = -1e9
+	}
+	hole := func(i int, wa, wb, wc float64) bool {
+		t := &r.tris[i]
+		if t.src.Tex == nil || t.src.Tex.T.Solid {
+			return false
+		}
+		u, v := t.uv(wa, wb, wc)
+		return t.src.Tex.T.Pix[t.src.Tex.T.at(u, v)*4+3] < 128
+	}
+	if !r.textured {
+		hole = nil
 	}
 	fill(len(r.tris), r.shadowRes, r.shadowRes, r.shadow, nil,
 		func(i int) (x, y, z [3]float64, ok bool) {
@@ -445,15 +471,7 @@ func (r *renderer) castShadow() {
 				x[j], y[j], z[j] = r.toLight(v)
 			}
 			return x, y, z, true
-		},
-		func(i int, wa, wb, wc float64) bool {
-			t := &r.tris[i]
-			if t.src.Tex == nil {
-				return false
-			}
-			u, v := t.uv(wa, wb, wc)
-			return t.src.Tex.T.Pix[t.src.Tex.T.at(u, v)*4+3] < 128
-		})
+		}, hole)
 }
 
 func (r *renderer) toLight(v Vec3) (x, y, d float64) {
@@ -642,6 +660,26 @@ type light struct {
 	shine float64 // cosine for its reflection
 }
 
+// daylight returns what the lights that shine everywhere send to a surface that
+// looks towards n: how squarely the key light hits it, the fill light, and the
+// light from the sky and the ground.
+func daylight(n Vec3) (sun float32, fill, sky col) {
+	return float32(max(0, n.Dot(keyLight))), fillColor.scale(float32(max(0, n.Dot(fillLight)))),
+		groundColor.mix(skyColor, float32(n.Y*0.5+0.5))
+}
+
+// power returns x to the n.
+func power(x float64, n int) float64 {
+	out := 1.0
+	for ; n > 0; n >>= 1 {
+		if n&1 == 1 {
+			out *= x
+		}
+		x *= x
+	}
+	return out
+}
+
 func (r *renderer) light(at sample, ao float32) light {
 	t := at.t
 	p := t.a.Scale(at.wa).Add(t.b.Scale(at.wb)).Add(t.c.Scale(at.wc))
@@ -654,15 +692,18 @@ func (r *renderer) light(at sample, ao float32) light {
 		}
 	}
 	eye := Vec3{0, 0, camDist}.Sub(p).Norm()
-	key := float32(max(0, n.Dot(keyLight)))
-	if key > 0 {
-		key *= r.lit(p.Add(t.n.Scale(0.004*r.reach)), 0.008*r.reach, 1.3, 1)
+	key, fill, sky := t.sun, t.fill, t.sky
+	if t.src.N != nil {
+		key, fill, sky = daylight(n)
 	}
-	up := float32(n.Y*0.5 + 0.5)
+	if key > 0 {
+		// Off the surface by more than one step of the shadow map, or it would
+		// throw stripes on itself.
+		off := max(0.004, 2.4/float64(r.shadowRes)) * r.reach
+		key *= r.lit(p.Add(t.n.Scale(off)), 2*off, 1.3, 1)
+	}
 	l := light{key: key}
-	l.matte = keyColor.scale(key).
-		add(fillColor.scale(float32(max(0, n.Dot(fillLight))))).
-		add(groundColor.mix(skyColor, up).scale(ao))
+	l.matte = keyColor.scale(key).add(fill).add(sky.scale(ao))
 	if key > 0 {
 		l.shine = max(0, n.Dot(keyLight.Add(eye).Norm()))
 	}
@@ -687,7 +728,7 @@ func (r *renderer) light(at sample, ao float32) light {
 func (l *light) on(albedo col, gloss, glow float64) col {
 	c := albedo.mul(l.matte).add(l.plain)
 	if gloss > 0 && l.key > 0 && l.shine > 0.6 { // below that nothing is left of it
-		s := float32(math.Pow(l.shine, 12+70*gloss)*gloss) * l.key
+		s := float32(power(l.shine, int(12.5+70*gloss))*gloss) * l.key
 		// Shiny things mirror their own colour, plastic mirrors white.
 		tint := col{1, 1, 1}.mix(albedo.scale(2), float32(max(0, gloss-0.6)*2))
 		c = c.add(tint.scale(s * 1.3))
@@ -750,6 +791,13 @@ func (r *renderer) finish(out *image.NRGBA) {
 		})
 	}
 	parallel(r.H, func(y int) {
+		var room [16]int
+		near := room[:0] // lamps whose glow reaches this row
+		for i := range r.lamps {
+			if l := &r.lamps[i]; math.Abs((float64(y)+0.5)*float64(s)-l.y) <= 6*max(l.size, 1) {
+				near = append(near, i)
+			}
+		}
 		for x := range r.W {
 			var sum col
 			n := 0
@@ -809,7 +857,9 @@ func (r *renderer) finish(out *image.NRGBA) {
 					alpha = a
 				}
 			}
-			c, alpha = r.halo(x, y, c, alpha)
+			if len(near) > 0 {
+				c, alpha = r.halo(x, y, near, c, alpha)
+			}
 			if alpha <= 0 {
 				continue
 			}
@@ -845,16 +895,16 @@ type lamp struct {
 
 // halo adds the lights themselves: a bright ball in a soft glow, hidden where
 // the model is in front of it.
-func (r *renderer) halo(x, y int, c col, alpha float32) (col, float32) {
+func (r *renderer) halo(x, y int, lamps []int, c col, alpha float32) (col, float32) {
 	s := r.Samples
-	for i := range r.lights {
+	for _, i := range lamps {
 		l, on := &r.lights[i], &r.lamps[i]
 		size, iz := on.size, on.iz
 		dx, dy := float64(x*s)+float64(s)/2-on.x, float64(y*s)+float64(s)/2-on.y
-		if far := 6 * max(size, 1); math.Abs(dx) > far || math.Abs(dy) > far {
+		if math.Abs(dx) > 6*max(size, 1) {
 			continue
 		}
-		d := math.Hypot(dx, dy) / max(size, 1)
+		d := math.Sqrt(dx*dx+dy*dy) / max(size, 1)
 		if d > 6 {
 			continue
 		}
@@ -862,7 +912,7 @@ func (r *renderer) halo(x, y int, c col, alpha float32) (col, float32) {
 			continue
 		}
 		lc := linear(l.Color)
-		glow := float32(l.Power) * float32(0.55*math.Pow(max(0, 1-d/6), 3))
+		glow := float32(l.Power) * float32(0.55*power(max(0, 1-d/6), 3))
 		core := float32(min(max((1.1-d)*size/float64(s), 0), 1))
 		a := min(max(glow, core), 1)
 		shine := lc.scale(1.15).mix(col{1, 1, 1}, core*float32(0.25+0.5*l.Power)*float32(max(0, 1-d*0.8)))

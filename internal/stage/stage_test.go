@@ -165,3 +165,36 @@ func TestAtTheSameTime(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSway(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.model")
+	os.WriteFile(file, []byte("name A\nsway 60\nbox 0 0 0 1 1 .1 #ffffff\n"), 0o644)
+	st := New(Options{Name: "x", Path: dir, Models: []string{filepath.Join(dir, "none.model"), file}, Fallback: func() scene3d.Scene { return scene3d.Scene{} }})
+	st.Refresh(context.Background())
+	if in, _ := st.Info(); in.Label != "A" || in.Problem != "" {
+		t.Fatalf("on stage: %+v", in)
+	}
+	// Seen from the side or from behind it would be narrow, or as dark as its
+	// back: it never is.
+	now := time.Now()
+	for range 200 {
+		now = now.Add(200 * time.Millisecond)
+		im := st.Take(Picture{W: 60, H: 60, Spin: true, Plain: true}, now)
+		lo, hi := 60, 0
+		for x := range 60 {
+			if c := im.NRGBAAt(x, 22); c.A > 0 && c.R > 90 {
+				lo, hi = min(lo, x), max(hi, x)
+			}
+		}
+		if hi-lo < 12 {
+			t.Fatalf("turned away: only %d wide", hi-lo)
+		}
+	}
+	// A mistake keeps the last good model and is told.
+	os.WriteFile(file, []byte("name B\nbocks\n"), 0o644)
+	st.Refresh(context.Background())
+	if in, _ := st.Info(); in.Label != "A" || !strings.Contains(in.Problem, "line 2") {
+		t.Errorf("after a mistake: %+v", in)
+	}
+}

@@ -7,27 +7,24 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"context-render/internal/system"
 )
 
 func TestCombine(t *testing.T) {
-	procs := parseProcs(`
-  10     1 ttys001  claude
-  11    10 ttys001  claude
-  12     1 ttys002  claude
-  20     1 ttys003  antigravity
-  30     1 ??       codex
-  31     1 ttys004  codex
-  40    10 ttys001  node
-  50     1 ??       postgres
-  60     1 ??       mDNSResponder
-`)
-	sessions := map[int]claudeSession{10: {10, "/p/app", "busy"}, 99: {99, "/p/dead", "busy"}}
-	ports := parseListeners("p10\nf5\nn127.0.0.1:50001\np40\nf3\nn127.0.0.1:5173\nf4\nn[::1]:5173\nf9\nn*:8080\np50\nn127.0.0.1:5432\np60\nn*:5353\n")
-	var asked []int
-	st := combine(procs, sessions, ports, func(pids []int) map[int]string {
-		asked = pids
-		return parseFolders("p12\nfcwd\nn/p/other\np20\nfcwd\nn/p/app\np31\nfcwd\nn/p/tool/src\np40\nfcwd\nn/p/app/web\np50\nfcwd\nn/p/db\np60\nfcwd\nn/\n")
-	}, parseContainers("/p/shop\tshop-web-1\n\tloose\n"))
+	procs := map[int]system.Proc{}
+	for _, p := range []system.Proc{
+		{PID: 10, PPID: 1, TTY: 1, Name: "claude"}, {PID: 11, PPID: 10, TTY: 1, Name: "claude"}, {PID: 12, PPID: 1, TTY: 2, Name: "claude"},
+		{PID: 20, PPID: 1, TTY: 3, Name: "antigravity"}, {PID: 30, PPID: 1, TTY: system.NoTTY, Name: "codex"},
+		{PID: 31, PPID: 1, TTY: 4, Name: "codex"}, {PID: 40, PPID: 10, TTY: 1, Name: "node"},
+		{PID: 50, PPID: 1, TTY: system.NoTTY, Name: "postgres"}, {PID: 60, PPID: 1, TTY: system.NoTTY, Name: "rapportd"},
+	} {
+		procs[p.PID] = p
+	}
+	sessions := map[int]claudeSession{10: {10, "/p/app", "shell"}, 99: {99, "/p/dead", "busy"}}
+	ports := map[int][]int{10: {50001}, 40: {8080, 5173}, 50: {5432}, 60: {49152}, 77: {1}}
+	cwd := map[int]string{11: "/p/app", 12: "/p/other", 20: "/p/app", 31: "/p/tool/src", 40: "/p/app/web", 50: "/p/db", 60: "/"}
+	st := combine(procs, sessions, ports, func(pid int) string { return cwd[pid] }, parseContainers("/p/shop\tshop-web-1\n\tloose\n"))
 	wantAgents := []Agent{
 		{"claude", "busy", 10, "/p/app"},
 		{"claude", "", 12, "/p/other"},
@@ -46,9 +43,6 @@ func TestCombine(t *testing.T) {
 	if !reflect.DeepEqual(st.Servers, wantServers) {
 		t.Errorf("servers = %+v", st.Servers)
 	}
-	if slices.Contains(asked, 30) || slices.Contains(asked, 10) {
-		t.Errorf("asked for the folders of %v", asked)
-	}
 }
 
 func TestClaudeSessionsLeavesKeysAlone(t *testing.T) {
@@ -66,10 +60,11 @@ func TestClaudeSessionsLeavesKeysAlone(t *testing.T) {
 
 func TestParsePower(t *testing.T) {
 	for in, want := range map[string]Power{
-		"Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t29%; discharging; 1:00 remaining\n": {true, 29},
-		"Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t80%; charging\n":                         {false, 80},
-		"Now drawing from 'AC Power'\n": {false, 100},
-		"":                              {false, 100},
+		"Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t29%; discharging; 1:00 remaining\n": {Battery: true, Percent: 29},
+		"Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t80%; charging\n":                         {Percent: 80},
+		"Now drawing from 'AC Power'\n" + lockedWord:                                                       {Percent: 100, Locked: true},
+		"Now drawing from 'AC Power'\n":                                                                    {Percent: 100},
+		"":                                                                                                 {Percent: 100},
 	} {
 		if got := parsePower(in); got != want {
 			t.Errorf("parsePower(%q) = %+v, want %+v", in, got, want)
@@ -91,5 +86,17 @@ func TestNamesWithoutGit(t *testing.T) {
 	}
 	if fs := Stat(dir, append(names, "gone.go", "link.go")); len(fs) != 3 || fs[0].Size != 1 {
 		t.Fatalf("stat = %+v", fs)
+	}
+}
+
+func TestLockScreen(t *testing.T) {
+	for in, want := range map[string]bool{
+		"<key>CGSSessionScreenIsLocked</key>\n\t\t\t<true/>":               true,
+		"<key>CGSSessionScreenIsLocked</key>\n<false/><key>x</key><true/>": false,
+		"": false,
+	} {
+		if locked.MatchString(in) != want {
+			t.Errorf("%q: want %v", in, want)
+		}
 	}
 }
