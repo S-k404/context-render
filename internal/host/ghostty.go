@@ -41,17 +41,23 @@ end run`
 	end tell
 end run`
 
-	// The terminals that are in view, one tab per window.
-	scriptShown = `on run argv
-	set text item delimiters to linefeed
-	set out to ""
-	tell application "Ghostty"
-		repeat with w in windows
-			set out to out & ((tty of terminals of selected tab of w) as text) & linefeed
-		end repeat
-	end tell
-	return out
-end run`
+	// The terminals that are in view, one tab per window. This one is JavaScript:
+	// it first asks macOS whether a Ghostty window can be seen at all, and leaves
+	// Ghostty alone when all are on another space, hidden or fully covered.
+	scriptShown = `ObjC.import("CoreGraphics")
+function seen(windows) { // front to back
+	const covers = (a, b) => a.X <= b.X && a.Y <= b.Y && a.X + a.Width >= b.X + b.Width && a.Y + a.Height >= b.Y + b.Height
+	const mine = w => w.kCGWindowOwnerName === "Ghostty"
+	const solid = w => w.kCGWindowLayer === 0 && w.kCGWindowAlpha === 1
+	return windows.some((w, i) => mine(w) && w.kCGWindowBounds.Width > 200 && w.kCGWindowBounds.Height > 200 &&
+		!windows.slice(0, i).some(o => !mine(o) && solid(o) && covers(o.kCGWindowBounds, w.kCGWindowBounds)))
+}
+function run() {
+	const onScreen = 1, noDesktop = 16
+	const all = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(onScreen | noDesktop, 0))) || []
+	if (all.length && !seen(all)) return "nobody"
+	return Application("Ghostty").windows().map(w => w.selectedTab().terminals.tty().join("\n")).join("\n")
+}`
 
 	scriptOpen = `on run argv
 	set envs to {}
@@ -252,7 +258,9 @@ func (g *ghostty) Pane(ctx context.Context) (Pane, error) {
 // scripts slowly, so all sidebars share one question about what is in view, and
 // the folder comes from the shell itself.
 func (g *ghostty) Glance(ctx context.Context, tty string) (Pane, error) {
-	out, err := shared.Get("ghostty-shown", 1900*time.Millisecond, func() (string, error) { return g.script(ctx, scriptShown) })
+	out, err := shared.Get("ghostty-shown", 1900*time.Millisecond, func() (string, error) {
+		return g.run.Run(ctx, scriptShown, osascript, "-l", "JavaScript", "-")
+	})
 	if err != nil {
 		return Pane{}, err
 	}

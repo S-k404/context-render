@@ -404,7 +404,7 @@ func TestNoFocusSignalsInsteadOfFocusing(t *testing.T) {
 func TestHiddenTab(t *testing.T) {
 	old := shared.Dir
 	defer func() { shared.Dir = old }()
-	for out, want := range map[string]bool{"/dev/ttys090\n\n": true, "/dev/ttys090\n" + tty + "\n\n": false} {
+	for out, want := range map[string]bool{"nobody\n": true, "/dev/ttys090\n\n": true, "/dev/ttys090\n" + tty + "\n\n": false} {
 		dir := t.TempDir() // forgets the last answer
 		shared.Dir = func() string { return dir }
 		f := &fake{reply: func(call) (string, error) { return out, nil }}

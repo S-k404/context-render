@@ -107,9 +107,11 @@ blocks. If yours shows nothing or garbage, set `graphics = "blocks"`.
 **Power.** The model is drawn 24 times a second when plugged in and 10 times on
 battery, with fewer pixels. At 30% battery it stops spinning, and `p` starts it
 again. A tab that is out of sight, or behind the lock screen, does nothing but check
-whether that is still so (Ghostty and tmux). On an M5 Max a scene costs about 40% of
-one processor core plugged in and 13% on battery, measured in a test terminal; a
-lower `fps` costs less. Ghostty and kitty get the pictures through shared memory.
+whether that is still so (Ghostty and tmux). In Ghostty that includes a window on
+another space or fully covered by other windows. On an M5 Max a scene costs about 40%
+of one processor core plugged in (measured in Ghostty) and 13% on battery (measured in
+a test terminal); a lower `fps` costs less. Ghostty and kitty get the pictures through
+shared memory.
 
 ## Beside other tools
 
