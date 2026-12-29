@@ -33,9 +33,18 @@ const (
 end run`
 
 	scriptPane = `on run argv
+	set f to character id 31
 	tell application "Ghostty"
 		set t to terminal id (item 1 of argv)
-		return (tty of t) & (character id 31) & (working directory of t)
+		set out to (tty of t) & f & (working directory of t) & f
+		try
+			repeat with w in windows
+				if (id of terminals of selected tab of w) contains (item 1 of argv) then return out & "1"
+			end repeat
+			return out & "0"
+		on error
+			return out & "1"
+		end try
 	end tell
 end run`
 
@@ -105,6 +114,17 @@ end run`
 		else
 			new tab in (window id (item 1 of argv)) with configuration cfg
 		end if
+	end tell
+end run`
+
+	// Ghostty's scripting cannot set the size of a window.
+	scriptWindow = `on run argv
+	tell application "Ghostty"
+		set cfg to new surface configuration
+		set initial working directory of cfg to item 1 of argv
+		set command of cfg to item 2 of argv
+		if (count of argv) > 2 then set environment variables of cfg to items 3 thru -1 of argv
+		new window with configuration cfg
 	end tell
 end run`
 
@@ -215,11 +235,11 @@ func (g *ghostty) Pane(ctx context.Context) (Pane, error) {
 	if err != nil {
 		return Pane{}, err
 	}
-	tty, cwd, ok := strings.Cut(out, "\x1f")
-	if !ok {
+	f := strings.Split(out, "\x1f")
+	if len(f) < 2 {
 		return Pane{}, errNotPaired
 	}
-	return Pane{TTY: tty, Cwd: cwd}, nil
+	return Pane{TTY: f[0], Cwd: f[1], Hidden: len(f) > 2 && f[2] == "0"}, nil
 }
 
 func (g *ghostty) Type(ctx context.Context, line string) error {
@@ -239,6 +259,17 @@ func (g *ghostty) NewTab(ctx context.Context, dir string, argv []string) error {
 		command = shellJoin(argv)
 	}
 	_, err := g.script(ctx, scriptNewTab, window, dir, command)
+	return err
+}
+
+// OpenWindow runs a program in a new Ghostty window, for apps that ctx cannot
+// put a pane into.
+func OpenWindow(ctx context.Context, run Runner, dir string, argv, env []string) error {
+	if err := shell.CheckPath(dir); err != nil {
+		return err
+	}
+	g := &ghostty{run: run}
+	_, err := g.script(ctx, scriptWindow, append([]string{dir, shellJoin(argv)}, env...)...)
 	return err
 }
 

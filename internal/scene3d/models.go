@@ -18,9 +18,17 @@ func (s Scene) RenderFrame(cols, rows int, phase float64) []string {
 	if s.Build == nil {
 		return nil
 	}
-	tilt := s.BaseTilt + 0.08*math.Sin(phase*0.5)
-	return Render(s.Build(phase), cols, rows, phase, tilt)
+	if cols < 6 || rows < 3 {
+		return nil
+	}
+	return HalfBlocks(Shot{
+		W: cols, H: rows * 2, Samples: 3, RotY: phase, Tilt: s.Tilt(phase),
+		Meshes: []Mesh{s.Build(phase)},
+	}.Take())
 }
+
+// Tilt is how far the scene leans towards the viewer at a phase.
+func (s Scene) Tilt(phase float64) float64 { return s.BaseTilt + 0.08*math.Sin(phase*0.5) }
 
 func staticScene(kind, icon, label string, tilt float64, mesh Mesh) Scene {
 	mesh.Normalize(0.92)

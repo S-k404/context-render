@@ -1,35 +1,49 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"image/png"
 	"io"
-	"math"
+	"os"
+	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"context-render/internal/config"
 	"context-render/internal/project"
 	"context-render/internal/render"
+	"context-render/internal/sanitize"
 	"context-render/internal/scene3d"
+	"context-render/internal/stage"
+	"context-render/internal/ui"
 )
+
+// graphics turns the config's choice into a program option.
+func graphics(cfg config.Config) tea.ProgramOption {
+	return tea.WithImageProtocol(map[string]tea.ImageProtocol{
+		"kitty": tea.ImageProtocolKitty, "iterm2": tea.ImageProtocolITerm2,
+		"sixel": tea.ImageProtocolSixel, "blocks": tea.ImageProtocolHalfBlocks,
+	}[cfg.Graphics])
+}
 
 func renderCmd(args []string, out io.Writer, cfg config.Config) error {
 	fs := flag.NewFlagSet("ctx render", flag.ContinueOnError)
 	fs.SetOutput(out)
 	var (
-		modelOverride = fs.String("model", "", "built-in model name or .obj/.stl path")
-		singleFrame   = fs.Bool("frame", false, "print one static frame and exit")
-		cols          = fs.Int("cols", 40, "viewport width in columns (for --frame)")
-		rows          = fs.Int("rows", 12, "viewport height in rows (for --frame)")
-		angle         = fs.Float64("angle", 0.55, "rotation angle in radians (for --frame)")
+		model  = fs.String("model", "", "what to show: city, a built-in model, or a 3D file")
+		frame  = fs.Bool("frame", false, "print one picture as text and exit")
+		cols   = fs.Int("cols", 40, "width in columns (for --frame)")
+		rows   = fs.Int("rows", 12, "height in rows (for --frame)")
+		file   = fs.String("png", "", "write one picture to this PNG file and exit")
+		width  = fs.Int("width", 1200, "width in pixels (for --png)")
+		height = fs.Int("height", 800, "height in pixels (for --png)")
 	)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -41,121 +55,172 @@ func renderCmd(args []string, out io.Writer, cfg config.Config) error {
 	if fs.NArg() > 0 {
 		dir = fs.Arg(0)
 	}
-	absDir, err := filepath.Abs(dir)
+	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
-	name := filepath.Base(absDir)
-	d := project.Load(absDir)
-	ov := *modelOverride
-	if ov == "" && len(cfg.Models) > 0 {
-		if v, ok := cfg.Models[name]; ok {
-			ov = v
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return fmt.Errorf("%s is not a folder", dir)
+	}
+	p := project.Project{Name: filepath.Base(dir), Path: dir}
+	if *model == "" {
+		*model = cfg.Models[p.Name]
+	}
+	if *model != "" && *model != stage.City {
+		_, known := scene3d.Builtin(strings.ToLower(*model), scene3d.RGB{})
+		if _, err := os.Stat(*model); err == nil && !known { // relative to here, not to the project
+			*model, _ = filepath.Abs(*model)
 		}
 	}
-	sc := scene3d.Classify(scene3d.Hint{
-		Name: name, Path: absDir, Purpose: d.Purpose,
-		Readme: d.Readme, Commands: d.Commands, Tree: d.Tree, Override: ov,
-		Exts: scene3d.ScanExts(absDir),
-	})
-	if *singleFrame {
-		lines := sc.RenderFrame(*cols, *rows, *angle)
-		for _, l := range lines {
+
+	if *frame || *file != "" {
+		st := stage.New(ui.StageOptions(p, *model))
+		st.Refresh(context.Background())
+		pic := stage.Picture{W: *cols, H: *rows * 2, Plain: true}
+		if *file != "" {
+			pic = stage.Picture{W: *width, H: *height}
+		}
+		if pic.W < 6 || pic.H < 6 || pic.W > 8000 || pic.H > 8000 {
+			return errors.New("the picture must be between 6 and 8000 pixels wide and high")
+		}
+		im := st.Take(pic, time.Now().Add(time.Second)) // after the city has risen
+		in, _ := st.Info()
+		if *file != "" {
+			f, err := os.Create(*file)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			if err := png.Encode(f, im); err != nil {
+				return err
+			}
+			return f.Close()
+		}
+		for _, l := range scene3d.HalfBlocks(im) {
 			fmt.Fprintln(out, l)
 		}
-		fmt.Fprintf(out, "%s %s (%s)\n", sc.Icon, sc.Label, name)
+		fmt.Fprintf(out, "%s %s (%s)\n", in.Icon, sanitize.Line(in.Label), sanitize.Line(p.Name))
 		return nil
 	}
 
-	m := &renderPreviewModel{
-		projectName: name,
-		purpose:     d.Purpose,
-		scene:       sc,
-		allModels:   scene3d.BuiltinNames(),
-		phase:       *angle,
-		width:       44,
-		height:      18,
+	m := &preview{p: p, views: []string{*model}, width: 44, height: 18, spin: true}
+	m.stage = stage.New(ui.StageOptions(p, *model))
+	for _, v := range []string{"", stage.City} {
+		if v != *model {
+			m.views = append(m.views, v)
+		}
 	}
-	if i := slices.Index(m.allModels, sc.Kind); i >= 0 {
-		m.modelIdx = i
+	shapes := stage.Shapes(m.stage.Files(context.Background()))
+	for _, f := range shapes[:min(len(shapes), 40)] {
+		m.views = append(m.views, f.Rel)
 	}
-	_, err = tea.NewProgram(m).Run()
+	_, err = tea.NewProgram(m, graphics(cfg)).Run()
 	if errors.Is(err, tea.ErrInterrupted) {
 		return nil
 	}
 	return err
 }
 
-type renderPreviewModel struct {
-	projectName string
-	purpose     string
-	scene       scene3d.Scene
-	allModels   []string
-	modelIdx    int
-	phase       float64
-	paused      bool
-	width       int
-	height      int
+// preview shows one project's model as large as the terminal allows.
+type preview struct {
+	p             project.Project
+	stage         *stage.Stage
+	views         []string // overrides: "" is what ctx chooses itself
+	at            int
+	spin          bool
+	width, height int
+	support       tea.ImageSupportMsg
+	frame         tea.Image
+	n             int
 }
 
-type previewTick struct{}
+type (
+	previewTick  struct{}
+	previewFiles struct{ st *stage.Stage }
+)
 
-func (m *renderPreviewModel) Init() tea.Cmd {
-	return tea.Tick(75*time.Millisecond, func(time.Time) tea.Msg { return previewTick{} })
+func (m *preview) refresh(after time.Duration) tea.Cmd {
+	st := m.stage
+	return func() tea.Msg {
+		time.Sleep(after)
+		st.Refresh(context.Background())
+		return previewFiles{st}
+	}
 }
 
-func (m *renderPreviewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func previewNext(d time.Duration) tea.Cmd {
+	return tea.Tick(max(d, time.Millisecond), func(time.Time) tea.Msg { return previewTick{} })
+}
+
+func (m *preview) Init() tea.Cmd {
+	return tea.Batch(tea.RequestImageSupport, m.refresh(0), previewNext(0))
+}
+
+func (m *preview) box() (cols, rows int) { return max(m.width, 6), max(m.height-3, 3) }
+
+func (m *preview) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+	case tea.ImageSupportMsg:
+		m.support = msg
+	case previewFiles:
+		if msg.st == m.stage {
+			return m, m.refresh(2 * time.Second)
+		}
 	case previewTick:
-		if !m.paused {
-			m.phase += 0.085
-			if m.phase > 2*math.Pi*120 {
-				m.phase -= 2 * math.Pi * 120
+		at := time.Now()
+		if m.support.Protocol != tea.ImageProtocolAuto {
+			cols, rows := m.box()
+			pic := stage.Picture{W: cols * m.support.CellWidth, H: rows * m.support.CellHeight, Spin: m.spin}
+			if m.support.Protocol == tea.ImageProtocolHalfBlocks {
+				pic = stage.Picture{W: cols, H: rows * 2, Spin: m.spin, Plain: true}
+			}
+			for pic.W*pic.H > 1_600_000 {
+				pic.W, pic.H = pic.W*3/4, pic.H*3/4
+			}
+			if im := m.stage.Take(pic, at); im != nil {
+				m.n++
+				m.frame = tea.Image{Image: im, Key: fmt.Sprint(m.n), Y: 1, Width: cols, Height: rows, Fit: tea.FitStretch}
 			}
 		}
-		return m, tea.Tick(75*time.Millisecond, func(time.Time) tea.Msg { return previewTick{} })
+		return m, previewNext(time.Second/30 - time.Since(at))
 	case tea.KeyPressMsg:
+		step := 0
 		switch msg.String() {
 		case "q", "ctrl+c", "esc":
 			return m, tea.Quit
 		case "p", "space":
-			m.paused = !m.paused
+			m.spin = !m.spin
 		case "right", "n", "l":
-			m.modelIdx = (m.modelIdx + 1) % len(m.allModels)
-			if sc, ok := scene3d.Builtin(m.allModels[m.modelIdx], scene3d.RGB{R: 80, G: 212, B: 245}); ok {
-				m.scene = sc
-			}
+			step = 1
 		case "left", "h":
-			m.modelIdx = (m.modelIdx - 1 + len(m.allModels)) % len(m.allModels)
-			if sc, ok := scene3d.Builtin(m.allModels[m.modelIdx], scene3d.RGB{R: 80, G: 212, B: 245}); ok {
-				m.scene = sc
-			}
+			step = len(m.views) - 1
+		}
+		if step > 0 {
+			m.at = (m.at + step) % len(m.views)
+			m.stage = stage.New(ui.StageOptions(m.p, m.views[m.at]))
+			return m, m.refresh(0)
 		}
 	}
 	return m, nil
 }
 
-func (m *renderPreviewModel) View() tea.View {
-	cols := max(min(m.width-2, 64), 16)
-	rows := max(min(m.height-5, 22), 6)
-	var b strings.Builder
-	b.WriteString(render.Title.Render(m.projectName))
-	b.WriteString("  ")
-	b.WriteString(render.Dim.Render(m.scene.Icon + " " + m.scene.Label + " (" + m.scene.Kind + ")"))
-	b.WriteByte('\n')
-	for _, l := range m.scene.RenderFrame(cols, rows, m.phase) {
-		b.WriteString(l)
-		b.WriteByte('\n')
+func (m *preview) View() tea.View {
+	_, rows := m.box()
+	in, _ := m.stage.Info()
+	label := in.Icon + " " + in.Label
+	if v := m.views[m.at]; strings.Contains(v, "/") {
+		label = in.Icon + " " + path.Clean(v)
 	}
-	if m.purpose != "" {
-		b.WriteString(lipgloss.NewStyle().Faint(true).Render(ansi.Truncate(m.purpose, max(m.width-1, 10), "…")))
-		b.WriteByte('\n')
-	}
-	b.WriteString(render.Dim.Render("←/→ switch model   p pause   q quit"))
-	v := tea.NewView(b.String())
+	line := func(s string) string { return ansi.Truncate(s, max(m.width-1, 1), "…") }
+	v := tea.NewView(line(render.Title.Render(sanitize.Line(m.p.Name))+"  "+render.Dim.Render(sanitize.Line(label))) +
+		strings.Repeat("\n", rows+1) +
+		line(render.Dim.Render(fmt.Sprintf("←/→ model %d of %d   p pause   q quit", m.at+1, len(m.views)))))
 	v.AltScreen = true
-	v.WindowTitle = "ctx render: " + m.projectName
+	v.WindowTitle = "ctx render: " + sanitize.Line(m.p.Name)
+	if m.frame.Image != nil {
+		v.Images = []tea.Image{m.frame}
+	}
 	return v
 }

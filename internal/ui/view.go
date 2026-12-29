@@ -24,6 +24,7 @@ func (m *Model) View() tea.View {
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "ctx"
+	v.Images = m.pictures()
 	return v
 }
 
@@ -117,6 +118,9 @@ func (m *Model) row(p project.Project) string {
 		dot = render.Dirty.Render("●")
 	}
 	right := render.Dim.Render(branch) + " " + dot
+	if marks := m.show.marks(p.Path); marks != "" {
+		right = marks + " " + right
+	}
 	room := m.width - 2 - ansi.StringWidth(right) - 1
 	name := ansi.Truncate(sanitize.Line(p.Name), max(room, 4), "…")
 	return m.spread(mark+nameStyle.Render(name), right)

@@ -26,6 +26,10 @@ type Config struct {
 	Editor string            `toml:"editor"`
 	Models map[string]string `toml:"models"`
 	No3D   bool              `toml:"no_3d"`
+	// Graphics is how pictures are drawn: auto, kitty, iterm2, sixel or blocks.
+	Graphics string `toml:"graphics"`
+	// FPS is how often the model is drawn each second when plugged in.
+	FPS int `toml:"fps"`
 }
 
 // HomeDir returns the user's real home folder. Inside Antigravity profile
@@ -75,6 +79,16 @@ func Load(path string) (Config, error) {
 		c.Width = MinWidth
 	case c.Width > MaxWidth:
 		c.Width = MaxWidth
+	}
+	switch c.Graphics = strings.ToLower(c.Graphics); c.Graphics {
+	case "", "auto", "kitty", "iterm2", "sixel", "blocks":
+	default:
+		err = errors.Join(err, fmt.Errorf("%s: graphics must be auto, kitty, iterm2, sixel or blocks", path))
+		c.Graphics = ""
+	}
+	if c.FPS != 0 && (c.FPS < 1 || c.FPS > 60) {
+		err = errors.Join(err, fmt.Errorf("%s: fps must be from 1 to 60", path))
+		c.FPS = 0
 	}
 	return c, err
 }

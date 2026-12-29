@@ -1,5 +1,5 @@
-// Package scene3d builds and rasterizes real-time rotating 3D models for the
-// terminal using half-block true-color pixels (▀/▄) and 2x2 supersampling.
+// Package scene3d builds 3D models of projects and draws them in software, as
+// pictures for terminals that show images and as half-blocks (▀/▄) elsewhere.
 package scene3d
 
 import "math"
@@ -70,12 +70,29 @@ type Material struct {
 	Specular float64 // 0..1 shininess boost
 	Emissive float64 // 0..1 self-illumination (LEDs, engines, screens)
 	TwoSided bool    // render both front and back faces
+	Windows  bool    // draw rows of lit windows on upright faces
+	Seed     uint32  // which windows are lit
 }
 
 // Tri is one shaded triangle.
 type Tri struct {
 	A, B, C Vec3
 	Mat     Material
+	N       *[3]Vec3 // vertex normals; nil means flat
+	Tex     *TexTri  // picture on the triangle; nil means Mat.Color
+}
+
+// TexTri places a texture on a triangle.
+type TexTri struct {
+	T  *Texture
+	UV [3][2]float64 // 0..1, v down
+}
+
+// Texture is a picture used as a surface. Alpha below half is a hole.
+type Texture struct {
+	W, H  int
+	Pix   []uint8 // RGBA, not premultiplied
+	Gloss []uint8 // shininess per pixel; nil means none
 }
 
 // Mesh is a collection of triangles.
@@ -136,17 +153,17 @@ func (m *Mesh) AddCylinder(center Vec3, rBot, rTop, height float64, segs int, ma
 		t0 := Vec3{center.X + rTop*c0, y1, center.Z + rTop*s0}
 		t1 := Vec3{center.X + rTop*c1, y1, center.Z + rTop*s1}
 		if rBot > 0 && rTop > 0 {
-			m.AddQuad(b0, b1, t1, t0, mat)
+			m.AddQuad(b0, t0, t1, b1, mat)
 		} else if rBot > 0 {
-			m.AddTri(b0, b1, topCenter, mat)
+			m.AddTri(b0, topCenter, b1, mat)
 		} else if rTop > 0 {
-			m.AddTri(botCenter, t1, t0, mat)
+			m.AddTri(botCenter, t0, t1, mat)
 		}
 		if rBot > 0 {
-			m.AddTri(botCenter, b1, b0, mat)
+			m.AddTri(botCenter, b0, b1, mat)
 		}
 		if rTop > 0 {
-			m.AddTri(topCenter, t0, t1, mat)
+			m.AddTri(topCenter, t1, t0, mat)
 		}
 	}
 }
@@ -180,10 +197,10 @@ func (m *Mesh) AddSphere(center Vec3, r float64, rings, segs int, colorFn func(d
 			p00, p01 := pt(lat0, lon0), pt(lat0, lon1)
 			p10, p11 := pt(lat1, lon0), pt(lat1, lon1)
 			if i > 0 {
-				m.AddTri(p00, p01, p11, mat)
+				m.AddTri(p00, p11, p01, mat)
 			}
 			if i < rings-1 {
-				m.AddTri(p00, p11, p10, mat)
+				m.AddTri(p00, p10, p11, mat)
 			}
 		}
 	}
@@ -203,7 +220,7 @@ func (m *Mesh) AddTorus(center Vec3, majorR, minorR float64, majorSegs, minorSeg
 		for j := range minorSegs {
 			v0 := 2 * math.Pi * float64(j) / float64(minorSegs)
 			v1 := 2 * math.Pi * float64(j+1) / float64(minorSegs)
-			m.AddQuad(pt(u0, v0), pt(u1, v0), pt(u1, v1), pt(u0, v1), mat)
+			m.AddQuad(pt(u0, v0), pt(u0, v1), pt(u1, v1), pt(u1, v0), mat)
 		}
 	}
 }

@@ -167,9 +167,9 @@ f 2 4 3
 	putF(84+44, -1)
 	os.WriteFile(stl, buf, 0o644)
 
-	sc2, err := LoadFile(stl, RGB{120, 200, 255})
-	if err != nil || len(sc2.RenderFrame(24, 8, 0.5)) != 8 {
-		t.Fatalf("binary STL: %v", err)
+	m, err := LoadPart(stl, RGB{120, 200, 255})
+	if err != nil || len(m.Tris) != 1 || m.Tris[0].N == nil {
+		t.Fatalf("binary STL: %v, %d triangles", err, len(m.Tris))
 	}
 
 	// Built-in override takes precedence.

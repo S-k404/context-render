@@ -135,7 +135,7 @@ func resolveCallerTTY() string {
 }
 
 // triggerCmd handles `ctx trigger`, opening or updating the sidebar without
-// stealing focus from Claude Code, agentctl, or agy.
+// stealing focus from the agent.
 func triggerCmd(args []string, cfg config.Config) error {
 	if os.Getenv("CTX_NO_AUTO") != "" {
 		return nil
@@ -146,7 +146,7 @@ func triggerCmd(args []string, cfg config.Config) error {
 		dir    = fs.String("dir", "", "project directory")
 		tty    = fs.String("tty", "", "target terminal device")
 		cmdStr = fs.String("cmd", "", "shell command line from preexec")
-		source = fs.String("source", "", "trigger source (claude, agy, agentctl)")
+		source = fs.String("source", "", "trigger source (claude, agy, codex, opencode, agentctl)")
 	)
 	if err := fs.Parse(args); err != nil {
 		return nil
@@ -176,21 +176,19 @@ func triggerCmd(args []string, cfg config.Config) error {
 		targetTTY = resolveCallerTTY()
 	}
 
+	if src == "codex" || src == "opencode" {
+		if d := folder(targetDir, hooks.FolderArg(*cmdStr)); d != "" {
+			targetDir = d
+		}
+	}
+
 	// For agentctl commands, try to resolve the attached/target agent's folder.
 	if src == "agentctl" && *cmdStr != "" {
 		sub, arg := hooks.AgentctlArg(*cmdStr)
 		switch sub {
 		case "new", "h", "her", "hermes", "team":
-			if arg != "" {
-				cand := arg
-				if cand == "~" || strings.HasPrefix(cand, "~/") {
-					cand = filepath.Join(config.HomeDir(), strings.TrimPrefix(cand, "~"))
-				} else if !filepath.IsAbs(cand) {
-					cand = filepath.Join(targetDir, cand)
-				}
-				if st, err := os.Stat(cand); err == nil && st.IsDir() {
-					targetDir = cand
-				}
+			if d := folder(targetDir, arg); d != "" {
+				targetDir = d
 			}
 		case "attach", "resume", "restore":
 			if resolved := host.AgentCwdByQuery(arg); resolved != "" {
@@ -240,12 +238,7 @@ func triggerCmd(args []string, cfg config.Config) error {
 	if err != nil {
 		return nil
 	}
-	var env []string
-	for _, k := range passEnv {
-		if v := os.Getenv(k); v != "" {
-			env = append(env, k+"="+v)
-		}
-	}
+	env := ownEnv()
 	if os.Getenv("REAL_HOME") == "" {
 		env = append(env, "REAL_HOME="+config.HomeDir())
 	}
@@ -259,6 +252,23 @@ func triggerCmd(args []string, cfg config.Config) error {
 		Source:  src,
 	})
 	return nil
+}
+
+// folder returns the folder that a word on a command line means, or "" when
+// there is no such folder.
+func folder(base, arg string) string {
+	switch {
+	case arg == "":
+		return ""
+	case arg == "~" || strings.HasPrefix(arg, "~/"):
+		arg = filepath.Join(config.HomeDir(), strings.TrimPrefix(arg, "~"))
+	case !filepath.IsAbs(arg):
+		arg = filepath.Join(base, arg)
+	}
+	if st, err := os.Stat(arg); err != nil || !st.IsDir() {
+		return ""
+	}
+	return arg
 }
 
 // hooksCmd implements `ctx hooks [install|uninstall|status]`.

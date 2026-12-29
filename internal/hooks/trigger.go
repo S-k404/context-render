@@ -1,14 +1,15 @@
 // Package hooks manages automatic opening and project-switching of the ctx
-// sidebar when Claude Code, agentctl, or agy loads a project.
+// sidebar when Claude Code, agentctl, agy, Codex or OpenCode loads a project.
 package hooks
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 // ShouldTrigger reports whether an interactive shell command line starts
-// Claude Code, agy, or an interactive agentctl session. Non-interactive
+// Claude Code, agy, Codex, OpenCode or an interactive agentctl session. Non-interactive
 // flags (-p/--print/--help/--version/-d) and utility subcommands are ignored.
 func ShouldTrigger(cmdLine string) (source string, ok bool) {
 	fields := splitShellWords(cmdLine)
@@ -61,6 +62,25 @@ func ShouldTrigger(cmdLine string) (source string, ok bool) {
 		}
 		return "agy", true
 
+	case bin == "codex":
+		// Its options may stand before the subcommand, so look at every word.
+		// A prompt is one word with spaces in it.
+		if hasAny(args, "-h", "--help", "-V", "--version", "agents", "exec", "e", "review", "login", "logout", "mcp",
+			"plugin", "app-server", "remote-control", "app", "completion", "update", "doctor", "sandbox", "debug",
+			"queue", "archive", "delete", "unarchive", "exec-server", "features", "help") ||
+			slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "migrate-") }) {
+			return "", false
+		}
+		return "codex", true
+
+	case bin == "opencode":
+		if hasAny(args, "-h", "--help", "-v", "--version", "--completions", "--wizard", "help", "upgrade", "update",
+			"uninstall", "acp", "api", "debug", "auth", "mcp", "plugin", "models", "stats", "run", "session",
+			"service", "reload", "machine", "pair", "serve") {
+			return "", false
+		}
+		return "opencode", true
+
 	case bin == "agentctl":
 		if len(args) == 0 || hasAny(args, "-h", "--help", "-v", "--version", "-d", "--detach", "--dry-run", "--json") {
 			return "", false
@@ -71,6 +91,43 @@ func ShouldTrigger(cmdLine string) (source string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// FolderArg returns the project folder that a Codex or OpenCode command line
+// names, or "" when it names none. For OpenCode it may be some other word: the
+// caller checks that it is a folder.
+func FolderArg(cmdLine string) string {
+	fields := splitShellWords(cmdLine)
+	for len(fields) > 0 && strings.Contains(fields[0], "=") {
+		fields = fields[1:]
+	}
+	if len(fields) < 2 {
+		return ""
+	}
+	bin, args := filepath.Base(fields[0]), fields[1:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case bin == "codex":
+			if v, ok := strings.CutPrefix(a, "--cd="); ok {
+				return v
+			}
+			if (a == "-C" || a == "--cd") && i+1 < len(args) {
+				return args[i+1]
+			}
+		case bin != "opencode":
+			return ""
+		case a == "mini":
+		case strings.HasPrefix(a, "-"):
+			switch a {
+			case "-s", "--session", "-p", "--prompt", "-m", "--model", "--agent", "--log-level", "--port", "--hostname":
+				i++ // its value
+			}
+		default:
+			return a
+		}
+	}
+	return ""
 }
 
 // AgentctlArg extracts the subcommand and first positional argument (directory

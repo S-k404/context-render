@@ -93,7 +93,7 @@ func fakeFor(name string) *fake {
 	case Tmux:
 		return &fake{reply: func(c call) (string, error) {
 			if c.args[0] == "display-message" {
-				return "%1|" + tty + "|0|0|0|/r/a", nil
+				return "%1|" + tty + "|0|0|0|1|/r/a", nil
 			}
 			return "", nil
 		}}
@@ -188,7 +188,7 @@ func TestGoToUnreachableAndUnsafe(t *testing.T) {
 }
 
 func TestTmuxBlockedPane(t *testing.T) {
-	for _, info := range []string{"%1|" + tty + "|1|0|0|/r", "%1|" + tty + "|0|1|0|/r", "%1|" + tty + "|0|0|1|/r", "%9|" + tty + "|0|0|0|/r", ""} {
+	for _, info := range []string{"%1|" + tty + "|1|0|0|1|/r", "%1|" + tty + "|0|1|0|1|/r", "%1|" + tty + "|0|0|1|1|/r", "%9|" + tty + "|0|0|0|1|/r", ""} {
 		f := &fake{reply: func(c call) (string, error) {
 			if c.args[0] == "display-message" {
 				return info, nil
@@ -397,5 +397,36 @@ func TestNoFocusSignalsInsteadOfFocusing(t *testing.T) {
 	// Must only call scriptList, never scriptFocus (focus stays in claude/agy/agentctl).
 	if len(f.calls) != 1 || f.calls[0].stdin != scriptList {
 		t.Errorf("NoFocus called unexpected scripts: %+v", f.calls)
+	}
+}
+
+func TestHiddenTab(t *testing.T) {
+	for out, want := range map[string]bool{tty + "\x1f/r/a\x1f0": true, tty + "\x1f/r/a\x1f1": false, tty + "\x1f/r/a": false} {
+		f := &fake{reply: func(call) (string, error) { return out, nil }}
+		dir, hidden, err := session(t, Ghostty, f, idle).Look(context.Background())
+		if dir != "/r/a" || hidden != want || err != nil {
+			t.Errorf("Ghostty %q: %q hidden %v err %v", out, dir, hidden, err)
+		}
+	}
+	for flag, want := range map[string]bool{"0": true, "1": false} {
+		f := &fake{reply: func(call) (string, error) { return "%1|" + tty + "|0|0|0|" + flag + "|/r/a", nil }}
+		dir, hidden, err := session(t, Tmux, f, idle).Look(context.Background())
+		if dir != "/r/a" || hidden != want || err != nil {
+			t.Errorf("tmux %q: %q hidden %v err %v", flag, dir, hidden, err)
+		}
+	}
+}
+
+func TestOpenWindow(t *testing.T) {
+	f := &fake{}
+	if err := OpenWindow(context.Background(), f, "/r/my dir", []string{"/bin x/ctx", "view"}, []string{"A=b c"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-", "/r/my dir", "'/bin x/ctx' 'view'", "A=b c"}
+	if got := f.calls[0].args; !slices.Equal(got, want) || f.calls[0].stdin != scriptWindow {
+		t.Errorf("args = %q, want %q", got, want)
+	}
+	if err := OpenWindow(context.Background(), f, "/r/a\nb", nil, nil); err == nil || len(f.calls) != 1 {
+		t.Error("a folder name with a line break was passed on")
 	}
 }

@@ -32,6 +32,9 @@ func setup(t *testing.T, paired bool) (*Model, string) {
 	}
 	m := New(o)
 	m.Update(tea.WindowSizeMsg{Width: 42, Height: 30})
+	if paired {
+		m.Update(cwdMsg{path: o.Cwd})
+	}
 	return m, root
 }
 
@@ -274,31 +277,30 @@ func TestUnpairedEnterDoesNothing(t *testing.T) {
 	}
 }
 
-func Test3DAnimationAndSignalSwitch(t *testing.T) {
+// An agent can work in another folder than the shell that started it.
+func TestAgentsFolderStaysSelected(t *testing.T) {
+	m, root := setup(t, true)
+	alpha, beta := filepath.Join(root, "alpha"), filepath.Join(root, "beta")
+	m.Update(signalMsg{dir: beta, source: "codex"})
+	m.Update(cwdMsg{path: alpha})
+	if name(m) != "beta" {
+		t.Error("went back to the shell's folder although the shell did not move")
+	}
+	press(m, "f")
+	m.Update(cwdMsg{path: alpha})
+	if name(m) != "alpha" {
+		t.Error("f did not go to the shell's folder")
+	}
+	m.Update(cwdMsg{path: beta})
+	if name(m) != "beta" {
+		t.Error("did not follow the shell when it moved")
+	}
+}
+
+func TestSignalSwitch(t *testing.T) {
 	m, root := setup(t, true)
 	sigPath := filepath.Join(t.TempDir(), "sig")
 	m.signalPath = sigPath
-
-	// Animation rotates phase and changes the rendered screen; p pauses it.
-	before := m.Screen()
-	m.Update(animTick{})
-	after := m.Screen()
-	if before == after {
-		t.Error("animTick did not rotate the 3D render")
-	}
-	press(m, "p")
-	if !m.paused {
-		t.Error("p did not pause 3D animation")
-	}
-	pausedFrame := m.Screen()
-	m.Update(animTick{})
-	if m.Screen() != pausedFrame {
-		t.Error("paused 3D model kept moving")
-	}
-	press(m, "p")
-	if m.paused {
-		t.Error("second p did not resume 3D animation")
-	}
 
 	// Signal file switches selected project without needing manual focus.
 	beta := filepath.Join(root, "beta")

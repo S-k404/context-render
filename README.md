@@ -1,9 +1,9 @@
 # ctx: a project sidebar for the terminal
 
 Type `ctx` and a narrow pane opens on the left of the current one. It lists your
-projects and shows a page for the selected one: a small spinning 3D model of the
-kind of project it is, what it is for, git state, open tasks, how to run it, its
-files and its README. It only reads your projects.
+projects and shows a page for the selected one: a spinning 3D model built from
+the project itself, which agents and servers run in it, what it is for, git state,
+open tasks, how to run it, its files and its README. It only reads your projects.
 
 ## Install
 
@@ -22,8 +22,10 @@ changes nothing else.
 |---|---|
 | `ctx` | Open the sidebar, or focus the one this tab already has |
 | `ctx view` | Run the sidebar in the current pane |
+| `ctx window [dir]` | Open it in a Ghostty window of its own, beside any app |
 | `ctx list` | Print every project with its branch, state and type |
-| `ctx render [dir]` | Show a project's 3D model large; arrows switch between models |
+| `ctx render [dir]` | Show a project's 3D model large; arrows switch between its city, parts and boards |
+| `ctx render --png file.png [dir]` | Write one picture of it |
 | `ctx hooks status` | Say whether auto-open is installed ([below](#auto-open)) |
 | `ctx hooks install`, `ctx hooks uninstall` | Turn auto-open on or off |
 | `ctx --help`, `ctx --version` | Help and version |
@@ -64,15 +66,56 @@ folder and types nothing. A path with control characters is never typed.
 
 ## 3D models
 
-The model is picked from the project's name, README and file types. If it guesses
-wrong, choose one under `[models]` in the config, by built-in name or as a path to
-your own `.obj` or `.stl` file. `no_3d = true` turns the models off.
+The model is made from the project:
+
+- **Parts:** with `.stl`, `.obj`, `.glb` or `.3mf` files, the one changed last.
+- **Boards:** with a `.kicad_pcb` file, the real board: outline, holes, copper,
+  mask and silkscreen, with plain boxes for the parts. KiCad is not needed.
+- **A city** for everything else. Folders are platforms, files are blocks, height
+  is size and colour is language.
+
+A project counts as hardware when it has a part or board for every 12 source
+files. An empty folder gets a ready-made model, picked by its name. To choose
+yourself, set `city`, a built-in name or a 3D file under `[models]` in the config.
+`no_3d = true` turns the models off.
+
+It changes with what happens in the project:
+
+| You see | It means |
+|---|---|
+| A block grows and glows | Its file was just saved |
+| A light circles above the model | An agent works; its colour is the tool |
+| A light rests, or blinks | The agent is idle, or waits for you |
+| The base shines green | A server or container runs from the project |
+
+The lines below the model say the same in words. In the project list, `◆` is a
+working or running agent, `◇` an idle one and `?` one that waits for you. Only
+Claude Code says whether it is busy; other tools show as running.
+
+**Pictures.** Terminals that can show pictures (Ghostty, kitty, iTerm2, and those
+with Sixel, such as the one in VS Code) get real pixels; others get coloured
+blocks. If yours shows nothing or garbage, set `graphics = "blocks"`.
+
+**Power.** The model is drawn 24 times a second when plugged in and 10 times on
+battery, with fewer pixels. At 30% battery it stops spinning, and `p` starts it
+again. A tab that is out of sight draws nothing (Ghostty and tmux). Plugged in,
+a large city costs about one processor core; a lower `fps` costs less.
+
+## Beside other tools
+
+| Tool | How |
+|---|---|
+| Claude Code, `agy`, Codex, OpenCode, `agentctl` in a terminal | `ctx`, or [auto-open](#auto-open) |
+| Antigravity IDE, VS Code | Split the terminal there and run `ctx view` |
+| ...with real pixels there | Set `terminal.integrated.enableImages` to `true` in its settings; it is off by default |
+| Antigravity app, or any app without a terminal | `ctx window`, then place the window beside it |
 
 ## Auto-open
 
 Off unless you run `ctx hooks install`. The sidebar then opens by itself when you
-start Claude Code, Antigravity (`agy`) or `agentctl`, and an open sidebar switches
-to that project.
+start Claude Code, Antigravity (`agy`), Codex, OpenCode or `agentctl`, and an open
+sidebar switches to that project. Run it again after an update of `ctx` that adds
+a tool.
 
 - **It never moves you.** In Ghostty it opens only in the tab you are using, and
   does nothing for a session in another tab, window or app. In tmux and cmux it
@@ -97,7 +140,9 @@ See [config.example.toml](config.example.toml).
 | `width` | `42` | Sidebar width in columns, 24 to 120 |
 | `editor` | `$VISUAL`, `$EDITOR` | Editor for `e`; terminal editors open in a new tab |
 | `no_3d` | `false` | Turn the 3D models off |
-| `[models]` | | Project name = built-in model name, or a `.obj`/`.stl` path |
+| `graphics` | `auto` | `kitty`, `iterm2`, `sixel` or `blocks` to choose yourself |
+| `fps` | `24` | Pictures a second when plugged in, 1 to 60 |
+| `[models]` | | Project name = `city`, a built-in model or a 3D file |
 
 ## Safety
 
@@ -108,6 +153,9 @@ See [config.example.toml](config.example.toml).
   that links outside its project is not read.
 - Control codes are removed from everything read from files or git.
 - Only the names of run scripts are shown, not their contents.
+- To see what runs, `ctx` reads names and folders of processes (`ps`, `lsof`),
+  `docker ps`, and folder and status from `~/.claude/sessions`. It never reads
+  prompts, chats, keys or a program's arguments.
 - No network ports are opened.
 - Outside your projects, `ctx` writes only small marker files in the temporary
   folder and cmux's pairing note, unless you run `ctx hooks install`.
@@ -117,8 +165,12 @@ See [config.example.toml](config.example.toml).
 - **cmux has not been tried live**, only against a recording fake. In Ghostty
   1.4.0, opening and resizing the sidebar work; `enter`, `t` and `q` have not
   been confirmed there yet. tmux is tested with real shells.
-- **Auto-open has not been tried live** in Ghostty or cmux. Its check for the tab
-  in use was run against real Ghostty tabs without opening anything.
+- **Auto-open has not been tried live** in Ghostty or cmux, only in tmux. Its
+  check for the tab in use was run against real Ghostty tabs without opening
+  anything.
+- **Pictures** were checked by eye in Antigravity IDE's terminal component. In
+  Ghostty 1.4.0 it picks the right format, but the result has not been looked at
+  yet. cmux is untried.
 - cmux reports no tty or folder for a surface, so both come from the device
   noted at pairing. Its resize units are learned by trial.
 - A shell builtin that reads single keys (`read -k`, `vared`, a `[y/n]` prompt
@@ -130,6 +182,14 @@ See [config.example.toml](config.example.toml).
   cannot be given a size, so the pane opens at half width and then shrinks.
 - Following in Ghostty uses the folder Ghostty reports, which relies on its
   shell integration. It is checked every two seconds.
+- `.glb` files compressed with Draco or meshopt are not read. The next part is
+  shown, or the city.
+- On boards, text in KiCad's own line font is left out, and parts are boxes of
+  about the right size.
+- A city shows the 340 largest or newest files of at most 6000.
+- Ghostty's scripting cannot size a window, so `ctx window` opens at the usual
+  size. Drag it narrow.
+- `ctx` finds a server by the folder it was started in.
 - Very large READMEs are cut off at 96 KB. Images show as their alt text.
 - Ghostty shortcuts cannot run programs, so you open the sidebar by typing
   `ctx` at a prompt.

@@ -12,10 +12,17 @@ width = 42
 # Editor for the `e` key. Defaults to $VISUAL, then $EDITOR.
 # editor = "code"
 
-# Set to true to disable the rotating 3D project model.
+# Set to true to disable the 3D project model.
 # no_3d = false
 
-# Optional per-project 3D model overrides: a path to a .obj / .stl file, or a
+# How pictures are drawn: auto, kitty, iterm2, sixel or blocks.
+# graphics = "auto"
+
+# Pictures a second when plugged in (1 to 60). On battery it is at most 10.
+# fps = 24
+
+# The 3D model is made from the project's own files. To choose another one for a
+# project: "city", a path to a .stl, .obj, .glb, .3mf or .kicad_pcb file, or a
 # built-in name: voxel, audio, modelling, study, coding, files,
 # circuit, agents, router, globe, server, book, prism, airplane, card, terminal,
 # gear, droplet, polyhedron.

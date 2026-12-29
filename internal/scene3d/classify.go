@@ -120,8 +120,9 @@ func Classify(h Hint) Scene {
 		if !filepath.IsAbs(path) && h.Path != "" {
 			path = filepath.Join(h.Path, path)
 		}
-		if sc, err := LoadFile(path, accent); err == nil {
-			return sc
+		if m, err := LoadPart(path, accent); err == nil {
+			label := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+			return staticScene("custom", "❖", label, 0.30, m)
 		}
 	}
 
@@ -317,4 +318,21 @@ func ScanExts(dir string) Exts {
 	}
 	walk(dir, 0)
 	return e
+}
+
+// IsCode reports whether a file holds source code, by its name.
+func IsCode(name string) bool { return codeExts[strings.ToLower(filepath.Ext(name))] }
+
+var languages = map[string]string{".go": "Go", ".rs": "Rust", ".py": "Python", ".ts": "TypeScript", ".tsx": "TypeScript",
+	".js": "JavaScript", ".mjs": "JavaScript", ".cjs": "JavaScript", ".jsx": "JavaScript", ".swift": "Swift", ".java": "Java",
+	".kt": "Kotlin", ".c": "C", ".h": "C", ".cpp": "C++", ".cs": "C#", ".rb": "Ruby", ".php": "PHP", ".lua": "Lua",
+	".sh": "Shell", ".zig": "Zig", ".ino": "Arduino", ".vue": "Vue", ".svelte": "Svelte", ".html": "HTML", ".css": "CSS"}
+
+// Language names the programming language of a file, or "".
+func Language(name string) string { return languages[strings.ToLower(filepath.Ext(name))] }
+
+// Accent is the colour of a project, from what it is written in or its name.
+func Accent(h Hint) RGB {
+	c, _ := stackAccent(h)
+	return c
 }

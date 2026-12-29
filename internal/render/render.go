@@ -148,8 +148,9 @@ type Page struct {
 	Details       project.Details
 	Loaded        bool // Details and Markdown have arrived
 	Markdown      []string
-	Visual        []string // optional rotating 3D render lines
-	VisualCaption string   // short theme caption under the 3D render
+	Visual        int      // rows kept free for the picture of the project
+	VisualCaption string   // what the picture shows
+	Live          []string // styled lines about what is running, under the picture
 	Git           gitinfo.Info
 }
 
@@ -179,6 +180,12 @@ func Ago(t, now time.Time) string {
 	return fmt.Sprintf("%dy ago", int(d.Hours()/24/365))
 }
 
+// VisualRow is the line of the page on which the picture starts.
+func VisualRow(p Page, width int) int {
+	rows := func(text string) int { return strings.Count(ansi.Wrap(text, max(width, 1), ""), "\n") + 1 }
+	return rows(sanitize.Line(p.Name)) + rows(ShortPath(p.Path)) + 1
+}
+
 // Lines lays the page out for a width. Empty sections are left out.
 func Lines(p Page, width int, now time.Time) []string {
 	if width < 1 {
@@ -203,14 +210,20 @@ func Lines(p Page, width int, now time.Time) []string {
 
 	wrap("", sanitize.Line(p.Name), Title)
 	wrap("", ShortPath(p.Path), Dim)
-	if len(p.Visual) > 0 {
-		out = append(out, "")
-		out = append(out, p.Visual...)
-		if p.VisualCaption != "" {
-			cap := sanitize.Line(p.VisualCaption)
-			pad := max((width-ansi.StringWidth(cap))/2, 0)
-			out = append(out, strings.Repeat(" ", pad)+Dim.Render(cap))
+	if p.Visual > 0 {
+		out = append(out, make([]string, p.Visual+1)...)
+		center := func(l string) {
+			l = ansi.Truncate(l, width, "…")
+			out = append(out, strings.Repeat(" ", max((width-ansi.StringWidth(l))/2, 0))+l)
 		}
+		if p.VisualCaption != "" {
+			center(Dim.Render(sanitize.Line(p.VisualCaption)))
+		}
+		for _, l := range p.Live {
+			center(l)
+		}
+	} else {
+		out = append(out, p.Live...)
 	}
 	d := p.Details
 	if d.Purpose != "" {

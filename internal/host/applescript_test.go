@@ -15,7 +15,7 @@ func TestScriptsCompile(t *testing.T) {
 	for name, src := range map[string]string{
 		"list": scriptList, "list_detailed": scriptListDetailed, "pane": scriptPane, "open": scriptOpen,
 		"auto_open": scriptAutoOpen,
-		"focus":     scriptFocus, "type": scriptType, "newtab": scriptNewTab, "resize": scriptResize, "close": scriptClose,
+		"focus":     scriptFocus, "type": scriptType, "newtab": scriptNewTab, "window": scriptWindow, "resize": scriptResize, "close": scriptClose,
 	} {
 		cmd := exec.Command("/usr/bin/osacompile", "-o", filepath.Join(t.TempDir(), name+".scpt"), "-")
 		in, err := cmd.StdinPipe()

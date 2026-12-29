@@ -46,6 +46,7 @@ type Pane struct {
 	TTY     string
 	Cwd     string
 	Blocked string // why typing is not allowed regardless of what runs there
+	Hidden  bool   // its tab is known not to be on screen
 }
 
 // OpenRequest describes the sidebar to create.
@@ -158,17 +159,23 @@ type Session struct {
 // Folder returns the paired shell's working folder, following any agentctl
 // (agentsterm) session attached on that terminal.
 func (s *Session) Folder(ctx context.Context) (string, error) {
+	dir, _, err := s.Look(ctx)
+	return dir, err
+}
+
+// Look returns Folder and whether the pair's tab is known to be out of sight.
+func (s *Session) Look(ctx context.Context) (dir string, hidden bool, err error) {
 	p, err := s.Pane(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if p.TTY != s.TTY {
-		return "", errNotPaired
+		return "", false, errNotPaired
 	}
 	if dir := AgentstermCwd(ctx, s.TTY); dir != "" {
-		return dir, nil
+		return dir, p.Hidden, nil
 	}
-	return p.Cwd, nil
+	return p.Cwd, p.Hidden, nil
 }
 
 // GoTo takes the paired shell to dir. It types only when an interactive shell

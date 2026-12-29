@@ -86,15 +86,15 @@ func (t *tmux) Open(ctx context.Context, req OpenRequest) (bool, error) {
 
 func (t *tmux) Pane(ctx context.Context) (Pane, error) {
 	out, err := t.cmd(ctx, "display-message", "-p", "-t", t.pair,
-		"#{pane_id}|#{pane_tty}|#{pane_in_mode}|#{pane_synchronized}|#{pane_dead}|#{pane_current_path}")
+		"#{pane_id}|#{pane_tty}|#{pane_in_mode}|#{pane_synchronized}|#{pane_dead}|#{&&:#{window_active},#{session_attached}}|#{pane_current_path}")
 	if err != nil {
 		return Pane{}, err
 	}
-	f := strings.SplitN(out, "|", 6)
-	if len(f) != 6 || f[0] != t.pair {
+	f := strings.SplitN(out, "|", 7)
+	if len(f) != 7 || f[0] != t.pair {
 		return Pane{}, errNotPaired
 	}
-	p := Pane{TTY: f[1], Cwd: f[5]}
+	p := Pane{TTY: f[1], Cwd: f[6], Hidden: f[5] == "0"}
 	switch {
 	case f[2] != "0":
 		p.Blocked = "the pane is in copy mode"

@@ -201,3 +201,20 @@ func All(ctx context.Context, dirs []string) map[string]Info {
 	wg.Wait()
 	return out
 }
+
+// Files lists the files git knows or would add in dir, with slashes and
+// relative to it. ok is false when dir is not a repository of its own.
+func Files(ctx context.Context, dir string) (names []string, ok bool) {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		return nil, false
+	}
+	out, err := run(ctx, dir, nil, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate")
+	if err != nil {
+		return nil, false
+	}
+	i := strings.LastIndexByte(out, 0) // the last name may be cut off
+	if i < 0 {
+		return nil, true
+	}
+	return strings.Split(out[:i], "\x00"), true
+}

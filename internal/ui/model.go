@@ -4,7 +4,6 @@ package ui
 
 import (
 	"context"
-	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"context-render/internal/host"
 	"context-render/internal/project"
 	"context-render/internal/render"
-	"context-render/internal/scene3d"
 )
 
 const (
@@ -27,10 +25,8 @@ const (
 	refreshEvery = 4 * time.Second
 	rescanEvery  = 20 * time.Second
 	fitEvery     = 300 * time.Millisecond
-	animEvery    = 80 * time.Millisecond
 	signalEvery  = 350 * time.Millisecond
 	statusFor    = 5 * time.Second
-	animStep     = 0.085
 )
 
 type Options struct {
@@ -49,11 +45,9 @@ type Tabber interface {
 }
 
 type page struct {
-	details  project.Details
-	md       []string
-	width    int // width the Markdown was rendered for
-	scene    scene3d.Scene
-	hasScene bool
+	details project.Details
+	md      []string
+	width   int // width the Markdown was rendered for
 }
 
 type Model struct {
@@ -71,13 +65,16 @@ type Model struct {
 	selected string // project path
 
 	follow, lost, filtering bool
-	filter                  string
-	width, height           int
-	listTop, pageTop        int
+	// Following means going where the shell goes. shellAt is where it was last;
+	// a project that an agent was started for stays selected until it moves.
+	shellAt          string
+	atKnown          bool
+	rejoin           bool // go to the shell's project even if it did not move
+	filter           string
+	width, height    int
+	listTop, pageTop int
 
-	phase     float64
-	paused    bool
-	animating bool
+	show show
 
 	// At most one of each is in flight.
 	pageBusy, gitBusy, scanBusy, pollBusy, actionBusy, fitting bool
@@ -100,8 +97,9 @@ type (
 		page page
 	}
 	cwdMsg struct {
-		path string // project holding the shell's folder, or ""
-		err  error
+		path   string // project holding the shell's folder, or ""
+		hidden bool   // the tab is out of sight
+		err    error
 	}
 	signalMsg struct {
 		dir    string
@@ -116,7 +114,6 @@ type (
 	refreshTick struct{}
 	rescanTick  struct{}
 	fitTick     struct{}
-	animTick    struct{}
 	signalTick  struct{}
 	clearStatus struct{ id int }
 	nudged      struct{ err error }
@@ -127,7 +124,6 @@ func New(o Options) *Model {
 		cfg: o.Config, session: o.Session, fitter: o.Fitter, cwd: o.Cwd, signalPath: o.SignalPath,
 		git: map[string]gitinfo.Info{}, pages: map[string]page{},
 		follow: o.Session != nil, status: o.Warning, scanBusy: true, pollBusy: o.Session != nil,
-		phase: 0.55,
 	}
 	if o.SignalPath != "" {
 		if st, err := os.Stat(o.SignalPath); err == nil {
@@ -160,7 +156,7 @@ func (m *Model) Init() tea.Cmd {
 	if m.signalPath != "" {
 		cmds = append(cmds, every(signalEvery, signalTick{}))
 	}
-	return tea.Batch(cmds...)
+	return tea.Batch(append(cmds, m.startShow())...)
 }
 
 func (m *Model) scan() tea.Cmd {
@@ -178,14 +174,14 @@ func (m *Model) scan() tea.Cmd {
 func (m *Model) poll() tea.Cmd {
 	s, projects := m.session, m.projects
 	return func() tea.Msg {
-		dir, err := s.Folder(context.Background())
+		dir, hidden, err := s.Look(context.Background())
 		if err != nil {
 			return cwdMsg{err: err}
 		}
 		if i := project.Containing(projects, dir); i >= 0 {
-			return cwdMsg{path: projects[i].Path}
+			return cwdMsg{path: projects[i].Path, hidden: hidden}
 		}
-		return cwdMsg{}
+		return cwdMsg{hidden: hidden}
 	}
 }
 
@@ -218,11 +214,6 @@ func (m *Model) loadPage() tea.Cmd {
 	}
 	m.pageBusy = true
 	path, width, old := m.selected, m.pageWidth(), m.pages[m.selected]
-	projName := ""
-	if i := indexOf(m.projects, path); i >= 0 {
-		projName = m.projects[i].Name
-	}
-	override := m.modelOverride(projName)
 	return func() tea.Msg {
 		d := project.Load(path)
 		p := page{details: d, width: width}
@@ -230,16 +221,6 @@ func (m *Model) loadPage() tea.Cmd {
 			p.md = old.md
 		} else {
 			p.md = render.Markdown(d.Readme, width)
-		}
-		if old.hasScene && old.details.Purpose == d.Purpose && len(old.details.Tree) == len(d.Tree) {
-			p.scene, p.hasScene = old.scene, true
-		} else {
-			p.scene = scene3d.Classify(scene3d.Hint{
-				Name: projName, Path: path, Purpose: d.Purpose,
-				Readme: d.Readme, Commands: d.Commands, Tree: d.Tree, Override: override,
-				Exts: scene3d.ScanExts(path),
-			})
-			p.hasScene = true
 		}
 		return pageMsg{path, p}
 	}
@@ -260,7 +241,7 @@ func (m *Model) choose(path string) tea.Cmd {
 	}
 	m.selected, m.pageTop = path, 0
 	m.showSelected()
-	return tea.Batch(m.loadPage(), m.loadGit(), m.ensureAnim())
+	return tea.Batch(m.loadPage(), m.loadGit(), m.enter())
 }
 
 // visible is the project list after filtering.
@@ -302,29 +283,7 @@ func (m *Model) visualRows() int {
 	if pageRows < 10 {
 		return 0
 	}
-	return min(max(pageRows*2/5, 7), 11)
-}
-
-func (m *Model) shouldAnimate() bool {
-	rows := m.visualRows()
-	return rows > 0 && !m.paused && m.selected != "" && m.pageTop < rows+4
-}
-
-func (m *Model) ensureAnim() tea.Cmd {
-	if m.animating || !m.shouldAnimate() {
-		return nil
-	}
-	m.animating = true
-	return every(animEvery, animTick{})
-}
-
-func (m *Model) sceneFor(p project.Project, pg page) scene3d.Scene {
-	if pg.hasScene {
-		return pg.scene
-	}
-	return scene3d.Classify(scene3d.Hint{
-		Name: p.Name, Path: p.Path, Override: m.modelOverride(p.Name),
-	})
+	return min(max(pageRows*2/5, 7), 15)
 }
 
 func (m *Model) checkSignal() tea.Cmd {
@@ -362,25 +321,22 @@ func (m *Model) pageLines() []string {
 	if i < 0 || indexOf(m.visible(), m.selected) < 0 {
 		return nil
 	}
-	p := m.projects[i]
+	return render.Lines(m.page(m.projects[i]), m.pageWidth(), time.Now())
+}
+
+func (m *Model) page(p project.Project) render.Page {
 	pg, ok := m.pages[p.Path]
-	var vis []string
-	var caption string
-	if vRows := m.visualRows(); vRows > 0 {
-		sc := m.sceneFor(p, pg)
-		if m.pageTop < vRows+4 {
-			vis = sc.RenderFrame(m.pageWidth(), vRows, m.phase)
-		} else {
-			// Reserve the exact same vertical height when scrolled past the 3D stage
-			// without spending CPU rasterizing off-screen frames.
-			vis = make([]string, vRows)
-		}
-		caption = strings.TrimSpace(sc.Icon + " " + sc.Label)
-	}
-	return render.Lines(render.Page{
+	out := render.Page{
 		Name: p.Name, Path: p.Path, Details: pg.details, Loaded: ok,
-		Markdown: pg.md, Visual: vis, VisualCaption: caption, Git: m.git[p.Path],
-	}, m.pageWidth(), time.Now())
+		Markdown: pg.md, Git: m.git[p.Path], Live: m.liveLines(p.Path),
+	}
+	if out.Visual = m.visualRows(); out.Visual > 0 {
+		out.VisualCaption = " " // keeps its line while the model loads
+		if in, ok := m.show.caption(p.Path); ok {
+			out.VisualCaption = strings.TrimSpace(in.Icon + " " + in.Label)
+		}
+	}
+	return out
 }
 
 func (m *Model) scroll(n int) {
@@ -435,21 +391,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.fitting = true
 			cmds = append(cmds, every(fitEvery, fitTick{}))
 		}
-		if cmd := m.ensureAnim(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-		return m, tea.Batch(cmds...)
+		return m, tea.Batch(append(cmds, m.enter(), m.nextFrame(0))...)
 
-	case animTick:
-		if !m.shouldAnimate() {
-			m.animating = false
-			return m, nil
-		}
-		m.phase += animStep
-		if m.phase > 2*math.Pi*120 {
-			m.phase -= 2 * math.Pi * 120
-		}
-		return m, every(animEvery, animTick{})
+	case tea.ImageSupportMsg, frameTick, frameMsg, filesTick, filesMsg, liveTick, liveMsg, powerTick, powerMsg:
+		return m, m.updateShow(msg)
 
 	case signalTick:
 		if m.signalPath == "" {
@@ -547,13 +492,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case cwdMsg:
 		m.pollBusy = false
 		m.lost = msg.err != nil
+		wasHidden := m.show.hidden
+		m.show.hidden = msg.hidden
 		wait := followEvery
 		if m.lost {
 			wait = lostEvery
 		}
 		var cmd tea.Cmd
-		if msg.err == nil && m.follow {
-			cmd = m.choose(msg.path)
+		if msg.err == nil {
+			moved := m.atKnown && msg.path != m.shellAt || !m.atKnown && m.selected == ""
+			m.shellAt, m.atKnown = msg.path, true
+			if m.follow && (moved || m.rejoin) {
+				cmd = m.choose(msg.path)
+			}
+			m.rejoin = false
+		}
+		if wasHidden && !msg.hidden {
+			cmd = tea.Batch(cmd, m.wake())
 		}
 		return m, tea.Batch(cmd, every(wait, followTick{}))
 
@@ -595,7 +550,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.step(n)
 		}
 		m.scroll(3 * n)
-		return m, m.ensureAnim()
+		return m, m.nextFrame(0)
 
 	case tea.KeyPressMsg:
 		return m.key(msg)
@@ -615,10 +570,10 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.step(1)
 	case "pgup", "ctrl+u":
 		m.scroll(-max(rows/2, 1))
-		return m, m.ensureAnim()
+		return m, m.nextFrame(0)
 	case "pgdown", "ctrl+d":
 		m.scroll(max(rows/2, 1))
-		return m, m.ensureAnim()
+		return m, m.nextFrame(0)
 	}
 	if m.filtering {
 		switch key {
@@ -647,27 +602,23 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.step(-1)
 	case "J":
 		m.scroll(1)
-		return m, m.ensureAnim()
+		return m, m.nextFrame(0)
 	case "K":
 		m.scroll(-1)
-		return m, m.ensureAnim()
+		return m, m.nextFrame(0)
 	case "space":
 		m.scroll(max(rows-1, 1))
-		return m, m.ensureAnim()
+		return m, m.nextFrame(0)
 	case "b":
 		m.scroll(-max(rows-1, 1))
-		return m, m.ensureAnim()
+		return m, m.nextFrame(0)
 	case "g", "home":
 		m.pageTop = 0
-		return m, m.ensureAnim()
+		return m, m.nextFrame(0)
 	case "G", "end":
 		m.scroll(1 << 20)
 	case "p":
-		m.paused = !m.paused
-		if m.paused {
-			return m, m.say("3D paused")
-		}
-		return m, tea.Batch(m.say("3D spinning"), m.ensureAnim())
+		return m, m.toggleSpin()
 	case "/":
 		m.filtering, m.follow = true, false
 	case "esc":
@@ -676,7 +627,7 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.session == nil {
 			return m, m.say("no paired shell: start with `ctx` to follow")
 		}
-		m.follow = true
+		m.follow, m.rejoin = true, true
 		cmd := m.setFilter("")
 		if !m.pollBusy {
 			m.pollBusy = true

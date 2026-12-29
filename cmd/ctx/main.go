@@ -29,15 +29,17 @@ import (
 
 const version = "0.1.0"
 
-const usage = `ctx - a project sidebar for the terminal (with rotating 3D project renders)
+const usage = `ctx - a project sidebar for the terminal (with a live 3D model of each project)
 
 Usage:
   ctx                        open the sidebar left of this pane (or focus it)
   ctx view                   run the sidebar in this pane
+  ctx window [dir]           open it in a window of its own (needs Ghostty)
   ctx list                   print the projects
-  ctx render [dir]           preview a project's rotating 3D model
+  ctx render [dir]           show a project's 3D model large
   ctx hooks [install|uninstall|status]
-                             auto-open the sidebar for Claude Code, agentctl & agy
+                             auto-open the sidebar for Claude Code, agy, Codex,
+                             OpenCode & agentctl
   ctx --help
   ctx --version
 
@@ -70,7 +72,7 @@ func run(args []string, out io.Writer) error {
 	case "-v", "--version", "version":
 		fmt.Fprintln(out, "ctx "+version)
 		return nil
-	case "", "view", "list", "render", "trigger", "hook", "hooks":
+	case "", "view", "window", "list", "render", "trigger", "hook", "hooks":
 	default:
 		return fmt.Errorf("unknown command %q (see ctx --help)", cmd)
 	}
@@ -96,6 +98,8 @@ func run(args []string, out io.Writer) error {
 		return list(out, cfg)
 	case "view":
 		return view(args, cfg, cfgErr)
+	case "window":
+		return window(args)
 	case "render":
 		return renderCmd(args, out, cfg)
 	case "trigger":
@@ -188,12 +192,49 @@ func ownTTY() string {
 }
 
 const noHost = `this terminal cannot be split from here.
-Open a pane or window yourself and run:  ctx view
+Split it yourself and run:  ctx view
+Or open the sidebar in a Ghostty window of its own:  ctx window
 (ctx can open the sidebar itself in tmux, cmux and Ghostty.)`
 
 // passEnv is handed to the sidebar, whose pane may start with a bare
 // environment.
 var passEnv = []string{"PATH", "EDITOR", "VISUAL", "XDG_CONFIG_HOME", "LANG", "REAL_HOME"}
+
+func ownEnv() []string {
+	var env []string
+	for _, k := range passEnv {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+// window opens the sidebar beside an app that has no panes, such as the
+// Antigravity app.
+func window(args []string) error {
+	dir, err := os.Getwd()
+	switch {
+	case len(args) > 1 || len(args) == 1 && strings.HasPrefix(args[0], "-"):
+		return errors.New("usage: ctx window [dir]")
+	case len(args) == 1:
+		wanted := args[0]
+		if args[0] = folder(dir, wanted); args[0] == "" {
+			return fmt.Errorf("%s is not a folder", wanted)
+		}
+		dir = args[0]
+	case err != nil:
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := host.OpenWindow(context.Background(), host.ExecRunner{}, dir, []string{self, "view"}, ownEnv()); err != nil {
+		return fmt.Errorf("cannot open a Ghostty window: %w", err)
+	}
+	return nil
+}
 
 func open(out io.Writer, cfg config.Config) error {
 	name := host.Detect(os.Getenv)
@@ -219,14 +260,8 @@ func open(out io.Writer, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	var env []string
-	for _, k := range passEnv {
-		if v := os.Getenv(k); v != "" {
-			env = append(env, k+"="+v)
-		}
-	}
 	existed, err := adapter.Open(context.Background(), host.OpenRequest{
-		TTY: tty, Cwd: cwd, Width: cfg.Width, Env: env, Argv: []string{self, "view"},
+		TTY: tty, Cwd: cwd, Width: cfg.Width, Env: ownEnv(), Argv: []string{self, "view"},
 	})
 	if err != nil {
 		return err
@@ -312,7 +347,7 @@ func view(args []string, cfg config.Config, cfgErr error) error {
 		}
 	}
 
-	_, err := tea.NewProgram(ui.New(opts)).Run()
+	_, err := tea.NewProgram(ui.New(opts), graphics(cfg)).Run()
 	if errors.Is(err, tea.ErrInterrupted) {
 		err = nil
 	}

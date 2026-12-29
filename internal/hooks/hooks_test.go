@@ -10,15 +10,21 @@ import (
 
 func TestShouldTrigger(t *testing.T) {
 	yes := map[string]string{
-		"claude":                          "claude",
-		"claude --resume abc":             "claude",
-		"claude-work":                     "claude",
-		"claude-home --model opus":        "claude",
-		"FOO=1 claude":                    "claude",
-		"agy":                             "agy",
-		"agy-work":                        "agy",
-		"agy-personal -c":                 "agy",
-		"agy-free --model pro":            "agy",
+		"claude":                   "claude",
+		"claude --resume abc":      "claude",
+		"claude-work":              "claude",
+		"claude-home --model opus": "claude",
+		"FOO=1 claude":             "claude",
+		"agy":                      "agy",
+		"agy-work":                 "agy",
+		"agy-personal -c":          "agy",
+		"agy-free --model pro":     "agy",
+		"codex":                    "codex",
+		"codex -m some-model 'fix the login, then review it'": "codex",
+		"codex resume --last":             "codex",
+		"opencode":                        "opencode",
+		"opencode ~/Projects/my-app":      "opencode",
+		"opencode mini":                   "opencode",
 		"agentctl attach my-app":          "agentctl",
 		"agentctl new ~/Projects/my-app":  "agentctl",
 		"agentctl resume ab12cd":          "agentctl",
@@ -46,6 +52,14 @@ func TestShouldTrigger(t *testing.T) {
 		"agy --version",
 		"agy usage",
 		"agy-sync-auth work",
+		"codex exec 'hello'",
+		"codex -c a=b exec hello",
+		"codex mcp list",
+		"codex --version",
+		"codexbar",
+		"opencode run hello",
+		"opencode serve",
+		"opencode --help",
 		"agentctl ls",
 		"agentctl limits",
 		"agentctl hook",
@@ -57,6 +71,18 @@ func TestShouldTrigger(t *testing.T) {
 	for _, cmd := range no {
 		if src, ok := ShouldTrigger(cmd); ok {
 			t.Errorf("ShouldTrigger(%q) = (%q, true), want false", cmd, src)
+		}
+	}
+}
+
+func TestFolderArg(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"codex": "", "codex -C ../app": "../app", "codex --cd=/r/app resume": "/r/app", "codex 'say hi'": "",
+		"opencode": "", "opencode ~/app": "~/app", "opencode -s abc -m x/y app": "app", "A=1 opencode mini app": "app",
+		"claude app": "",
+	} {
+		if got := FolderArg(cmd); got != want {
+			t.Errorf("FolderArg(%q) = %q, want %q", cmd, got, want)
 		}
 	}
 }

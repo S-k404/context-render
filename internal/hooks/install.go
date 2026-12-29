@@ -352,14 +352,14 @@ func hasAgy(path string) bool {
 
 func zshBlock(ctxBin string) string {
 	return fmt.Sprintf(`%s
-# Auto-open the ctx project sidebar when launching claude, agy, or agentctl.
+# Auto-open the ctx project sidebar when launching claude, agy, codex, opencode or agentctl.
 # Set CTX_NO_AUTO=1 to disable. Remove anytime with: ctx hooks uninstall
 _ctx_preexec() {
   [[ -n "${CTX_NO_AUTO:-}" ]] && return
   [[ -t 0 && -t 1 ]] || return
   local cmd="${1##[[:space:]]#}"
   case "$cmd" in
-    claude|claude\ *|claude-*|agy|agy\ *|agy-*|antigravity|antigravity\ *|agentctl\ *)
+    claude|claude\ *|claude-*|agy|agy\ *|agy-*|antigravity|antigravity\ *|codex|codex\ *|opencode|opencode\ *|agentctl\ *)
       if [[ -x %q ]]; then
         (%q trigger --dir "$PWD" --tty "${TTY:-}" --cmd "$cmd" >/dev/null 2>&1 &)
       elif command -v ctx >/dev/null 2>&1; then
